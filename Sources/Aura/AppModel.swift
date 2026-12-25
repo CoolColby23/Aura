@@ -459,8 +459,19 @@ final class AppModel {
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            preferences.launchAtLogin = enabled
         } catch { store.log("login", error.localizedDescription) }
+        syncLaunchAtLogin()
+    }
+
+    /// Shows what macOS will really do at login. The person can change it in
+    /// System Settings, and registering can fail.
+    func syncLaunchAtLogin() {
+        let isOn = [.enabled, .requiresApproval].contains(SMAppService.mainApp.status)
+        if preferences.launchAtLogin != isOn { preferences.launchAtLogin = isOn }
+    }
+
+    var queueHold: QueueHold? {
+        QueueHold.current(isPrivate: isPrivate, lastFMEnabled: preferences.lastFMEnabled, status: lastFMStatus)
     }
 
     private func loadCredentials() async {

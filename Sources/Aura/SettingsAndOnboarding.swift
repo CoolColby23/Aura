@@ -175,8 +175,9 @@ struct OnboardingView: View {
                         Button("Authorize in Browser") { Task { await model.beginLastFMAuthorization() } }
                             .auraButton()
                             .disabled(
-                                model.credentialDraft.lastFMAPIKey.isEmpty
-                                    || model.credentialDraft.lastFMSecret.isEmpty
+                                !model.hasStoredLastFMCredentials
+                                    && (model.credentialDraft.lastFMAPIKey.isEmpty
+                                        || model.credentialDraft.lastFMSecret.isEmpty)
                             )
                         Button("I’ve Authorized") { Task { await model.completeLastFMAuthorization() } }
                             .auraButton()
@@ -292,8 +293,7 @@ struct OnboardingView: View {
         model.preferences.enabledPlaybackProviders = selectedProviders
         model.setDiscordEnabled(discordEnabled)
         model.setLastFMEnabled(lastFMEnabled && !model.lastFMUsername.isEmpty)
-        model.preferences.launchAtLogin = launchAtLogin
-        model.setLaunchAtLogin(launchAtLogin)
+        if launchAtLogin != model.preferences.launchAtLogin { model.setLaunchAtLogin(launchAtLogin) }
         model.completeOnboarding()
     }
 
@@ -303,6 +303,7 @@ struct OnboardingView: View {
         selectedProviders = preferences.enabledPlaybackProviders
         discordEnabled = preferences.discordEnabled
         lastFMEnabled = preferences.lastFMEnabled
+        model.syncLaunchAtLogin()
         launchAtLogin = preferences.launchAtLogin
         hasLoadedPreferences = true
     }

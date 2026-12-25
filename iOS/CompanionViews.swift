@@ -6,7 +6,12 @@ struct CompanionRootView: View {
     let model: CompanionAppModel
     var body: some View {
         Group {
-            if model.needsOnboarding {
+            if !model.hasLoadedAccount {
+                CompanionBrandMark()
+                    .frame(width: 96, height: 96)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityLabel("Opening Aura")
+            } else if model.needsOnboarding {
                 LastFMOnboardingView(model: model)
             } else {
                 LastFMAppShell(model: model)

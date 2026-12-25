@@ -17,6 +17,33 @@ enum QueueFilter: String, CaseIterable, Identifiable {
     }
 }
 
+/// Why the whole queue is standing still, as opposed to one play failing.
+enum QueueHold: Equatable {
+    case privateMode, lastFMOff, needsReconnection
+
+    static func current(isPrivate: Bool, lastFMEnabled: Bool, status: ServiceStatus) -> QueueHold? {
+        if isPrivate { return .privateMode }
+        if !lastFMEnabled { return .lastFMOff }
+        return status == .authorizationExpired ? .needsReconnection : nil
+    }
+
+    var symbol: String { self == .privateMode ? "eye.slash.fill" : "pause.circle.fill" }
+    var title: String {
+        switch self {
+        case .privateMode: "Paused by Private Mode"
+        case .lastFMOff: "Last.fm is turned off"
+        case .needsReconnection: "Last.fm needs to be reconnected"
+        }
+    }
+    var message: String {
+        switch self {
+        case .privateMode: "These plays stay on this Mac and are sent when Private Mode ends."
+        case .lastFMOff: "These plays stay on this Mac and are sent when you turn Last.fm back on."
+        case .needsReconnection: "These plays stay on this Mac and are sent once you connect your account again."
+        }
+    }
+}
+
 struct QueueView: View {
     @Environment(AppModel.self) private var model
     @Query(sort: \ScrobbleRecord.startedAt, order: .reverse) private var records: [ScrobbleRecord]
@@ -39,6 +66,16 @@ struct QueueView: View {
                     .auraButton()
             }
         } content: {
+            if !queued.isEmpty, let hold = model.queueHold {
+                AuraCallout(symbol: hold.symbol, tint: BrandColors.warning, title: hold.title, message: hold.message) {
+                    switch hold {
+                    case .privateMode:
+                        Button("Resume Sharing") { model.endPrivateMode() }.auraButton()
+                    case .lastFMOff, .needsReconnection:
+                        Button("Last.fm Settings") { model.openSettings(.lastFM) }.auraButton()
+                    }
+                }
+            }
             if blocked > 0 {
                 AuraCallout(
                     symbol: "exclamationmark.triangle.fill",
@@ -159,14 +196,14 @@ struct QueueView: View {
         }
         .sheet(item: $correction) { draft in
             QueueCorrectionView(draft: draft) { updated in
-                if model.correctScrobble(
+                let isSaved = model.correctScrobble(
                     id: updated.id,
                     title: updated.title,
                     artist: updated.artist,
                     album: updated.album
-                ) {
-                    correction = nil
-                }
+                )
+                if isSaved { correction = nil }
+                return isSaved
             }
         }
     }
@@ -194,6 +231,7 @@ struct QueueView: View {
         if blocked > 0 {
             return "\(waiting) \(blocked) \(blocked == 1 ? "needs" : "need") a correction before \(blocked == 1 ? "it" : "they") can be submitted."
         }
+        if model.queueHold != nil { return waiting }
         // Key on the scheduled attempt, not the state: a retryable failure stays
         // `.pending` with a future `nextAttemptAt`.
         let next =

@@ -11,7 +11,9 @@ struct QueueCorrectionView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appTheme) private var theme
     @State var draft: QueueCorrection
-    let save: (QueueCorrection) -> Void
+    /// Returns false when the correction could not be stored.
+    let save: (QueueCorrection) -> Bool
+    @State private var saveFailed = false
 
     private var canSave: Bool {
         !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -45,12 +47,22 @@ struct QueueCorrectionView: View {
             .scrollDisabled(true)
             .scrollContentBackground(.hidden)
 
+            if saveFailed {
+                Label("Aura could not save this correction. The play is unchanged and still in the list.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(BrandColors.error)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, BrandMetrics.cardPaddingSpacious)
+                    .padding(.bottom, BrandMetrics.cardContentSpacing)
+                    .accessibilityIdentifier("queue.correction.error")
+            }
+
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .auraButton()
                     .keyboardShortcut(.cancelAction)
-                Button("Save and Retry") { save(draft) }
+                Button("Save and Retry") { saveFailed = !save(draft) }
                     .auraButton(prominent: true)
                     .disabled(!canSave)
                     .keyboardShortcut(.defaultAction)

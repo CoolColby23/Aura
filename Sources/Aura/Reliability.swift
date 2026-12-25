@@ -188,6 +188,19 @@ enum IntegrationID: String, Codable, CaseIterable, Sendable, Identifiable {
 
 enum IntegrationState: String, Codable, Sendable {
     case disabled, inactive, connecting, connected, offline, permissionRequired, authorizationExpired, failed
+
+    var title: String {
+        switch self {
+        case .disabled: "Off"
+        case .inactive: "Ready"
+        case .connecting: "Connecting"
+        case .connected: "Connected"
+        case .offline: "Offline"
+        case .permissionRequired: "Needs permission"
+        case .authorizationExpired: "Needs reconnecting"
+        case .failed: "Needs attention"
+        }
+    }
 }
 
 enum RecoveryAction: String, Codable, Sendable {

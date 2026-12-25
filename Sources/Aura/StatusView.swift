@@ -162,7 +162,7 @@ struct DiagnosticsView: View {
                                 Text(IntegrationID(rawValue: event.integrationRaw)?.displayName ?? "Integration")
                                     .font(.callout.weight(.medium))
                                 Spacer()
-                                Text(IntegrationState(rawValue: event.stateRaw)?.rawValue.capitalized ?? event.stateRaw.capitalized)
+                                Text(IntegrationState(rawValue: event.stateRaw)?.title ?? "Unknown")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                 Text(event.timestamp, style: .relative)

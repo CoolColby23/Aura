@@ -2,6 +2,20 @@
 
 ## 2.0.1 - Unreleased
 
+### Reliability overhaul
+
+- **History is no longer deleted at 5,000 plays.** Earlier versions removed the oldest play for each new one. Settings → Data can now find plays that only older database copies still hold and add them back.
+- Stored covers are small thumbnails, which greatly reduces the size of the database.
+- Scrobbles no longer give up after repeated outages. Connection problems and refused accounts pause the whole queue, and Pending Plays says why it is waiting and how to resume it.
+- Quitting or restarting Aura mid-song, or pausing for a while, no longer loses the play or scrobbles it twice.
+- A busy or frozen music player can no longer freeze Aura, and is no longer reported as missing permission. Spotify ads are not scrobbled.
+- Much less work while music plays: views, widget and Discord update only when something changes.
+- Private Mode never sends track details to Apple's catalog search.
+- iPhone: Private Mode also stops now-playing updates and turns on without a network connection. Plays heard in Private Mode stay private afterwards.
+- iPhone: captured plays, plays that need review and failed plays are visible again under Listening. Background trouble is explained there instead of in repeated alerts.
+- iPhone: a submission Last.fm never answered is settled from your Last.fm history instead of staying stuck. Correcting the song that is playing no longer gets undone.
+- iPhone: capture writes far less to storage, and launch no longer flashes the sign-in screen.
+
 ### Interface overhaul (Mac, menu bar, widget, website)
 
 - One sidebar: Settings categories now sit in the dashboard sidebar as a collapsible group, System Settings style, instead of a second sidebar nested inside the Settings page. The ⌘, window uses native toolbar tabs over the same panes.

@@ -273,8 +273,8 @@ private struct GeneralSettingsSections: View {
         @Bindable var preferences = model.preferences
         @Bindable var updateManager = updateManager
         Section("Startup") {
-            Toggle("Open Aura at login", isOn: $preferences.launchAtLogin)
-                .onChange(of: preferences.launchAtLogin) { _, value in model.setLaunchAtLogin(value) }
+            Toggle("Open Aura at login", isOn: Binding(get: { preferences.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
+                .onAppear { model.syncLaunchAtLogin() }
             LabeledContent("Setup guide") {
                 Button("Show Again") { model.onboardingPresented = true }
             }
@@ -500,7 +500,7 @@ private struct PlaybackProviderSettingsSection: View {
             Text("Music Players")
         } footer: {
             SettingsFootnote(
-                "Aura stays with whichever player is actively playing. When several start together, the higher one wins. TIDAL is best effort through macOS Now Playing."
+                "Aura stays with whichever player is actively playing. When several start together, the higher one wins. TIDAL is best effort: Aura can only read it through macOS Now Playing, which recent macOS versions restrict."
             )
         }
         if preferences.enabledPlaybackProviders.contains(.youtubeMusic) {

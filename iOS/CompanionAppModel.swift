@@ -25,6 +25,9 @@ final class CompanionAppModel {
     private(set) var lastAppleMusicImportCount: Int?
     private(set) var captureIssue: String?
     private(set) var readinessAcknowledged = false
+    /// False until the saved account is known, so launch never shows the
+    /// sign-in screen to someone who is already connected.
+    private(set) var hasLoadedAccount = false
     var statusMessage: String?
     var presentedEditor: CanonicalListen?
     var diagnosticsURL: URL?
@@ -236,12 +239,14 @@ final class CompanionAppModel {
     private func performStart() async -> Bool {
         if ProcessInfo.processInfo.arguments.contains("-AuraVisualDemo") {
             seedVisualDemo()
+            hasLoadedAccount = true
             return true
         }
         let deviceID: UUID
         do {
             deviceID = try await keychain.stableDeviceID()
         } catch {
+            hasLoadedAccount = true
             show(error)
             return false
         }
@@ -260,6 +265,7 @@ final class CompanionAppModel {
         } else {
             readinessAcknowledged = lastFMUsername != nil
         }
+        hasLoadedAccount = true
         do {
             try await cloud.prepare()
             cloudStatus = configuration.isCloudConfigured ? "Connected" : "Local only"

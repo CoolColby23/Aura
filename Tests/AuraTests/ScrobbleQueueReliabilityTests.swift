@@ -109,3 +109,13 @@ private actor ScriptedSubmitter: ScrobbleSubmitting {
         if let error { throw error }
     }
 }
+
+struct QueueHoldTests {
+    @Test func explainsTheReasonThatMustBeFixedFirst() {
+        #expect(QueueHold.current(isPrivate: true, lastFMEnabled: false, status: .authorizationExpired) == .privateMode)
+        #expect(QueueHold.current(isPrivate: false, lastFMEnabled: false, status: .disabled) == .lastFMOff)
+        #expect(QueueHold.current(isPrivate: false, lastFMEnabled: true, status: .authorizationExpired) == .needsReconnection)
+        #expect(QueueHold.current(isPrivate: false, lastFMEnabled: true, status: .connected) == nil)
+        #expect(QueueHold.current(isPrivate: false, lastFMEnabled: true, status: .offline) == nil)
+    }
+}

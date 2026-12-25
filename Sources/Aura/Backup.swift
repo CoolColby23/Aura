@@ -317,7 +317,8 @@ enum BackupService {
         preferences.discordSmallImageText = value.discordSmallImageText ?? "Playing on {platform}"
         preferences.discordSharePaused = value.discordSharePaused ?? false
         preferences.discordPausedText = value.discordPausedText ?? "Paused • {artist}"
-        preferences.launchAtLogin = value.launchAtLogin
+        // Opening at login is registered with macOS, not stored by Aura, so a
+        // restored file leaves it as it is.
         preferences.historyRetentionDays = value.historyRetentionDays
         preferences.discordPresenceProfiles = value.discordPresenceProfiles ?? []
         preferences.selectedDiscordProfileID = value.selectedDiscordProfileID
