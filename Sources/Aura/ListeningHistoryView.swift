@@ -5,22 +5,41 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ListeningHistoryView: View {
+    @State private var period: HistoryPeriod = .month
+
+    var body: some View { ListeningHistoryContent(period: $period) }
+}
+
+private struct ListeningHistoryContent: View {
     @Environment(AppModel.self) private var model
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
-    @Query(sort: \ActivityRecord.startedAt, order: .reverse) private var records: [ActivityRecord]
+    @Environment(\.modelContext) private var modelContext
+    /// The chosen period and the one before it, which comparisons need. History
+    /// has no size limit, so only "All Time" loads all of it.
+    @Query private var records: [ActivityRecord]
+    @Binding private var period: HistoryPeriod
     @State private var searchText = ""
     @State private var outcome: HistoryOutcomeFilter = .all
-    @State private var period: HistoryPeriod = .month
     @State private var tab: HistoryTab = .overview
     @State private var includeLastFMInActivity = false
     @State private var showingClearConfirmation = false
     @State private var exportDocument: HistoryCSVDocument?
     @State private var showingExporter = false
 
+    init(period: Binding<HistoryPeriod>) {
+        _period = period
+        let cutoff = period.wrappedValue.queryCutoff(from: .now)
+        _records = Query(filter: #Predicate { $0.startedAt >= cutoff }, sort: \.startedAt, order: .reverse)
+    }
+
+    private var hasNoHistory: Bool {
+        records.isEmpty && ((try? modelContext.fetchCount(FetchDescriptor<ActivityRecord>())) ?? 0) == 0
+    }
+
     var body: some View {
         Group {
-            if records.isEmpty && !hasLastFMConnection && tab != .lastFM {
+            if hasNoHistory && !hasLastFMConnection && tab != .lastFM {
                 AuraEmptyState(
                     title: "No listening history yet",
                     message: "Play music in a supported app and your private listening history will appear here."
@@ -77,7 +96,7 @@ struct ListeningHistoryView: View {
                     }
                     Divider()
                     Button("Clear Listening History…", systemImage: "trash", role: .destructive) { showingClearConfirmation = true }
-                        .disabled(records.isEmpty)
+                        .disabled(hasNoHistory)
                 }
                 .menuIndicator(.hidden)
             }
@@ -559,6 +578,7 @@ struct ListeningHistoryView: View {
             case .played: record.outcomeLabel == "Played"
             case .listened: record.outcomeLabel == "Listened"
             case .skipped: record.outcomeLabel == "Skipped"
+            case .interrupted: record.outcomeLabel == "Interrupted"
             }
         }
     }
@@ -893,11 +913,20 @@ private struct OutcomeLabel: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        StatusPill(title: outcome, symbol: outcome == "Skipped" ? "forward.fill" : "checkmark", tint: tint)
+        StatusPill(title: outcome, symbol: symbol, tint: tint)
+    }
+
+    private var symbol: String {
+        switch outcome {
+        case "Skipped": "forward.fill"
+        case "Interrupted": "pause.fill"
+        case "Failed": "exclamationmark"
+        default: "checkmark"
+        }
     }
 
     private var tint: Color {
-        outcome == "Skipped" ? BrandColors.neutral : theme.readablePrimary(for: colorScheme)
+        ["Skipped", "Interrupted"].contains(outcome) ? BrandColors.neutral : theme.readablePrimary(for: colorScheme)
     }
 }
 

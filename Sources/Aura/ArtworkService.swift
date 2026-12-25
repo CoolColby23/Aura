@@ -64,7 +64,10 @@ actor ArtworkService {
         await artworkResult(for: track)?.data
     }
 
-    func artworkResult(for track: TrackMetadata) async -> ArtworkLoadResult? {
+    /// - Parameter allowsCatalogSearch: Whether Apple's public catalog may be asked
+    ///   for a cover the player did not provide. The search includes the title,
+    ///   artist, and album, so callers turn it off in Private Mode.
+    func artworkResult(for track: TrackMetadata, allowsCatalogSearch: Bool = true) async -> ArtworkLoadResult? {
         guard !Task.isCancelled else { return nil }
         let generation = cacheGeneration
         let key = cacheKey(for: track.identity)
@@ -122,7 +125,7 @@ actor ArtworkService {
         }
 
         // Automatic fallback: fetch catalog artwork URL and download
-        if let publicURL = await publicArtworkURL(for: track) {
+        if allowsCatalogSearch, let publicURL = await publicArtworkURL(for: track) {
             guard !Task.isCancelled, generation == cacheGeneration else { return nil }
             if let downloaded = await downloadedArtwork(from: publicURL, for: track.identity) {
                 let source: ArtworkSource = Self.directPublicArtworkURL(for: track) == publicURL ? .playerURL : .appleCatalog

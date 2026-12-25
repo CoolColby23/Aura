@@ -140,7 +140,6 @@ struct MenuBarControlCenterView: View {
             .help("Settings")
             .accessibilityIdentifier("menu.settings")
             Button("Quit Aura", systemImage: "power") {
-                model.shutdown()
                 NSApp.terminate(nil)
             }
             .labelStyle(.iconOnly)
@@ -204,10 +203,6 @@ private struct MenuBarNowPlayingModule: View {
         }
         .padding(BrandMetrics.cardPaddingCompact)
         .auraSurface(.inset, radius: BrandRadius.md)
-        .onChange(of: model.snapshot.position) { _, position in
-            if !isSeeking { seekPosition = position }
-        }
-        .onAppear { seekPosition = model.snapshot.position }
     }
 
     private var transport: some View {
@@ -250,22 +245,31 @@ private struct MenuBarNowPlayingModule: View {
     }
 
     private func seekControl(duration: TimeInterval) -> some View {
-        VStack(spacing: 2) {
-            Slider(value: $seekPosition, in: 0...max(duration, 1)) { editing in
-                isSeeking = editing
-                if !editing { model.seekPlayback(to: seekPosition) }
+        TimelineView(.animation(minimumInterval: 1, paused: model.snapshot.state != .playing || isSeeking)) { context in
+            let live = PlaybackProgressPresentation.position(for: model.snapshot, at: context.date, duration: duration)
+            let position = isSeeking ? seekPosition : live
+            VStack(spacing: 2) {
+                Slider(
+                    value: Binding(get: { position }, set: { seekPosition = $0 }),
+                    in: 0...max(duration, 1)
+                ) { editing in
+                    if editing { seekPosition = live }
+                    isSeeking = editing
+                    if !editing { model.seekPlayback(to: seekPosition) }
+                }
+                .controlSize(.small)
+                .tint(theme.primaryColor)
+                .accessibilityLabel("Playback position")
+                .accessibilityValue(PlaybackProgressPresentation.accessibilityValue(position: position, duration: duration))
+                HStack {
+                    Text(position.formattedDuration)
+                    Spacer()
+                    Text("−\(max(0, duration - position).formattedDuration)")
+                }
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             }
-            .controlSize(.small)
-            .tint(theme.primaryColor)
-            .accessibilityLabel("Playback position")
-            .accessibilityValue("\(Int(seekPosition)) seconds of \(Int(duration)) seconds")
-            HStack {
-                Text(seekPosition.formattedDuration)
-                Spacer()
-                Text("−\(max(0, duration - seekPosition).formattedDuration)")
-            }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
         }
     }
 }
@@ -303,7 +307,14 @@ private struct MenuModuleTile: View {
 }
 
 private struct MenuBarWeeklyRecapView: View {
-    @Query(sort: \ActivityRecord.startedAt, order: .reverse) private var records: [ActivityRecord]
+    @Query private var records: [ActivityRecord]
+
+    init() {
+        // The recap covers seven days. Loading all of history to show it made the
+        // menu slower the longer someone had used Aura.
+        let cutoff = Date.now.addingTimeInterval(-8 * 86_400)
+        _records = Query(filter: #Predicate { $0.startedAt >= cutoff }, sort: \.startedAt, order: .reverse)
+    }
 
     var body: some View {
         let recap = WeeklyListeningRecap(records: records)

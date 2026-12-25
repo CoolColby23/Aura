@@ -5,6 +5,7 @@ enum HistoryOutcomeFilter: String, CaseIterable, Identifiable {
     case played = "Played"
     case listened = "Listened"
     case skipped = "Skipped"
+    case interrupted = "Interrupted"
     var id: Self { self }
 }
 
@@ -22,6 +23,13 @@ enum HistoryPeriod: String, CaseIterable, Identifiable {
         case .quarter: calendar.date(byAdding: .day, value: -90, to: now)
         case .all: nil
         }
+    }
+
+    /// Far enough back for this period, the one before it, and the weekly recap,
+    /// with a day to spare for calendar changes.
+    func queryCutoff(from now: Date) -> Date {
+        guard let dayCount else { return .distantPast }
+        return now.addingTimeInterval(-Double(max(dayCount * 2, 8) + 1) * 86_400)
     }
 
     var dayCount: Int? {

@@ -52,6 +52,12 @@ final class AppModel {
     var lastFMRemoteTracksLoading = false
     let preferences: Preferences
 
+    /// The newest reading, updated on every poll. `snapshot` and `activeSession`
+    /// change only when a view would look different, so windows are not redrawn
+    /// once per poll. Progress bars advance on their own between changes.
+    @ObservationIgnored private var latestSnapshot = PlaybackSnapshot(track: nil, state: .stopped, position: 0, observedAt: .now, confidence: .high)
+    @ObservationIgnored private var latestSession: PlaybackSession?
+    @ObservationIgnored private var metricsPublishedAt = Date.distantPast
     @ObservationIgnored let store: PersistenceStore
     @ObservationIgnored private let clock: any AppClock
     @ObservationIgnored private let credentials = CredentialStore()
@@ -167,11 +173,15 @@ final class AppModel {
             let stream = await monitor.snapshots()
             for await update in stream {
                 let value = update.playback
-                let changedTrack = snapshot.track?.identity != value.track?.identity
+                let changedTrack = latestSnapshot.track?.identity != value.track?.identity
                 let previousArtworkData = artworkData
-                snapshot = value
+                latestSnapshot = value
+                if Self.looksDifferent(value, from: snapshot) { snapshot = value }
                 WidgetSnapshotService.publish(value, isPrivate: isPrivate)
-                playbackPollMetrics = update.metrics
+                if value.observedAt.timeIntervalSince(metricsPublishedAt) >= IntegrationPolicy.metricsPublishInterval {
+                    metricsPublishedAt = value.observedAt
+                    playbackPollMetrics = update.metrics
+                }
                 applyProviderHealth(update.providerHealth)
                 if changedTrack {
                     artworkTask?.cancel()
@@ -204,6 +214,25 @@ final class AppModel {
             await loadCredentials(); await queue.process()
         }
         scheduleStorageMaintenance()
+    }
+
+    /// Whether a reading differs from what views already show or work out for
+    /// themselves by advancing the position while playing.
+    nonisolated static func looksDifferent(_ next: PlaybackSnapshot, from shown: PlaybackSnapshot) -> Bool {
+        guard next.track == shown.track, next.state == shown.state, next.confidence == shown.confidence else { return true }
+        guard next.track != nil else { return false }
+        let elapsed = shown.state == .playing ? next.observedAt.timeIntervalSince(shown.observedAt) : 0
+        return abs(next.position - (shown.position + elapsed)) > 1.5
+    }
+
+    private func show(_ session: PlaybackSession, force: Bool = false) {
+        latestSession = session
+        let isSameStep =
+            activeSession.map {
+                $0.id == session.id && $0.track == session.track && $0.eligibility == session.eligibility
+                    && (session.eligibility != .listening || abs(session.accumulatedPlayTime - $0.accumulatedPlayTime) < 5)
+            } ?? false
+        if force || !isSameStep { activeSession = session }
     }
 
     /// Shrinks covers saved by earlier versions once, well after launch so it
@@ -305,14 +334,17 @@ final class AppModel {
         preferences.privateMode = true
         preferences.privateUntil = until
         schedulePrivacyExpiration()
-        WidgetSnapshotService.publish(snapshot, isPrivate: true)
+        WidgetSnapshotService.publish(latestSnapshot, isPrivate: true)
+        // Restart any cover search in progress so it stays on this Mac.
+        if snapshot.track != nil, artworkLoadState == .loading { reloadArtwork() }
         Task { await discord.clear() }
     }
 
     func endPrivateMode() {
         privacyTask?.cancel()
         preferences.privateMode = false; preferences.privateUntil = nil
-        WidgetSnapshotService.publish(snapshot, isPrivate: false)
+        WidgetSnapshotService.publish(latestSnapshot, isPrivate: false)
+        findMissingArtwork()
         Task {
             await updateDiscord(); await updateOperationalNotifications()
             await queue.process()
@@ -453,7 +485,7 @@ final class AppModel {
         for event in events {
             switch event {
             case .started(let session):
-                activeSession = session
+                show(session, force: true)
                 if preferences.lastFMEnabled && preferences.sendNowPlaying && allowsExternalPublishing
                     && scrobbleExclusionReason(for: session.track) == nil
                 {
@@ -462,12 +494,12 @@ final class AppModel {
                         do { try await self.lastFM.updateNowPlaying(session); self.lastFMStatus = .connected } catch { self.updateLastFMStatus(for: error) }
                     }
                 }
-            case .updated(let session): activeSession = session
+            case .updated(let session): show(session)
             // Reaching Last.fm's eligibility threshold marks the listen as ready, but
             // submitting while the same track is still "now playing" makes Last.fm
             // render duplicate rows. Submit once playback actually finishes instead.
             case .eligible(let session):
-                activeSession = session
+                show(session, force: true)
                 if preferences.lastFMEnabled && allowsExternalPublishing
                     && scrobbleExclusionReason(for: session.track) == nil
                 {
@@ -499,6 +531,7 @@ final class AppModel {
             }
         }
         activeSession = nil
+        latestSession = nil
         let isDemoSession = DemoPlaybackSequence.contains(
             persistentID: session.track.identity.persistentID
         )
@@ -526,15 +559,15 @@ final class AppModel {
 
     private func updateDiscord() async {
         guard preferences.discordEnabled, allowsExternalPublishing,
-            (snapshot.state == .playing || (snapshot.state == .paused && preferences.discordSharePaused)),
-            snapshot.confidence != .low, let session = activeSession
+            (latestSnapshot.state == .playing || (latestSnapshot.state == .paused && preferences.discordSharePaused)),
+            latestSnapshot.confidence != .low, let session = latestSession
         else {
             await discord.clear()
             await refreshDiscordIdleStatus()
             return
         }
         let presence = DiscordPresenceFactory.make(
-            session: session, snapshot: snapshot, preferences: preferences,
+            session: session, snapshot: latestSnapshot, preferences: preferences,
             artworkURL: discordArtworkURL, now: clock.now
         )
         do { try await discord.publish(presence); setDiscordStatus(.connected) } catch let error as DiscordError {
@@ -632,6 +665,7 @@ final class AppModel {
             if enabled { await updateDiscord() } else { await discord.clear(); await discord.disconnect() }
         }
         discordStatus = enabled ? .inactive : .disabled
+        if enabled { findMissingArtwork() }
     }
 
     func setLastFMEnabled(_ enabled: Bool) {
@@ -662,6 +696,7 @@ final class AppModel {
     }
 
     func refreshPresenceOptions() {
+        findMissingArtwork()
         Task {
             await discord.clear(); await updateDiscord()
         }
@@ -735,6 +770,7 @@ final class AppModel {
                 observedAt: clock.now,
                 confidence: .high
             )
+            latestSnapshot = snapshot
             musicStatus = .connecting
         }
         Task {
@@ -1056,7 +1092,7 @@ final class AppModel {
             return
         }
         let identity = track.identity
-        let result = await artwork.artworkResult(for: track)
+        let result = await artwork.artworkResult(for: track, allowsCatalogSearch: allowsExternalPublishing)
         let data = result?.data
         guard !Task.isCancelled, snapshot.track?.identity == identity else { return }
         setArtworkData(data)
@@ -1064,13 +1100,34 @@ final class AppModel {
         if let data {
             store.backfillArtwork(for: identity.persistentID, artworkData: data)
         }
-        let publicURL = await artwork.publicArtworkURL(for: track)
-        guard !Task.isCancelled, snapshot.track?.identity == identity else { return }
         if data == nil {
             artworkLoadState = .available(.generatedPlaceholder)
         }
+        // Searching the catalog sends the title and artist to Apple. Only do it
+        // when the cover is about to be shown on Discord.
+        guard needsPublicArtwork else { return }
+        let publicURL = await artwork.publicArtworkURL(for: track)
+        guard !Task.isCancelled, snapshot.track?.identity == identity else { return }
         discordArtworkURL = publicURL
         await updateDiscord()
+    }
+
+    private var needsPublicArtwork: Bool {
+        preferences.discordEnabled && allowsExternalPublishing && preferences.discordLargeImage == .artwork
+    }
+
+    /// Fills in a cover that was skipped while sharing was off.
+    private func findMissingArtwork() {
+        guard snapshot.track != nil, !demoModeEnabled,
+            artworkData == nil || (needsPublicArtwork && discordArtworkURL == nil)
+        else { return }
+        reloadArtwork()
+    }
+
+    private func reloadArtwork() {
+        artworkTask?.cancel()
+        let track = snapshot.track
+        artworkTask = Task { [weak self] in await self?.updateArtwork(for: track) }
     }
 
     private func setArtworkData(_ data: Data?) {

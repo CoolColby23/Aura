@@ -285,11 +285,14 @@ struct BrandSweep<Content: View>: View {
 
     /// One revolution every 12 seconds.
     static var period: TimeInterval { 12 }
+    /// The sweep turns 30° a second behind a blur, so 12 frames look the same as
+    /// 30 and cost far less.
+    static var frameInterval: TimeInterval { 1.0 / 12.0 }
 
     var body: some View {
         TimelineView(
             .animation(
-                minimumInterval: reduceMotion || !isPlaying ? 1_000_000 : 1.0 / 30.0,
+                minimumInterval: reduceMotion || !isPlaying ? 1_000_000 : Self.frameInterval,
                 paused: reduceMotion || !isPlaying
             )
         ) { context in

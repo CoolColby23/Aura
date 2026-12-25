@@ -122,7 +122,9 @@ actor DiscordPresenceClient: PresencePublishing {
     }
 
     func clear() async {
-        guard socketFD >= 0 else { return }
+        // Nothing is showing unless this connection published something, so idle
+        // checks have no reason to write to Discord.
+        guard socketFD >= 0, lastPresence != nil else { return }
         try? send(
             opcode: 1,
             payload: [
@@ -209,8 +211,21 @@ actor DiscordPresenceClient: PresencePublishing {
             revents: 0
         )
         let result = Darwin.poll(&descriptor, 1, 0)
-        guard result >= 0 else { return false }
-        return result == 0 || descriptor.revents & Int16(POLLHUP | POLLERR | POLLNVAL) == 0
+        guard result >= 0, descriptor.revents & Int16(POLLHUP | POLLERR | POLLNVAL) == 0 else { return false }
+        return discardReplies()
+    }
+
+    /// Discord answers every command. Aura does not need the answers, but unread
+    /// ones pile up until Discord drops the connection. Returns false once closed.
+    private func discardReplies() -> Bool {
+        var buffer = [UInt8](repeating: 0, count: 4_096)
+        while true {
+            let count = Darwin.recv(socketFD, &buffer, buffer.count, MSG_DONTWAIT)
+            if count > 0 { continue }
+            if count == 0 { return false }
+            if errno == EINTR { continue }
+            return errno == EAGAIN || errno == EWOULDBLOCK
+        }
     }
 
     private func send(opcode: UInt32, payload: [String: Any]) throws {

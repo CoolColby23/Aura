@@ -28,12 +28,31 @@ private struct AuraProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<AuraEntry>) -> Void) {
-        let now = Date.now
-        completion(
-            Timeline(
-                entries: [AuraEntry(date: now, snapshot: load())],
-                policy: .after(now.addingTimeInterval(60))
-            ))
+        // Aura asks for a new timeline whenever something changes, so nothing
+        // needs polling here.
+        completion(Timeline(entries: entries(for: load(), now: .now), policy: .never))
+    }
+
+    /// Advances progress through the end of the song, then falls back to the empty
+    /// state in case Aura is no longer running to say what came next.
+    private func entries(for snapshot: WidgetSnapshot?, now: Date) -> [AuraEntry] {
+        guard let snapshot, snapshot.state == "playing", !snapshot.isPrivate else {
+            return [AuraEntry(date: now, snapshot: snapshot)]
+        }
+        // Streams have no end; stop calling them live after an hour of silence.
+        let remaining = snapshot.duration > 0 ? snapshot.duration - snapshot.position : 3_600
+        let end = snapshot.observedAt.addingTimeInterval(max(0, remaining))
+        guard end.addingTimeInterval(20) > now else { return [AuraEntry(date: now, snapshot: nil)] }
+        var entries = [AuraEntry(date: now, snapshot: snapshot)]
+        if snapshot.duration > 0 {
+            var date = now.addingTimeInterval(15)
+            while date < end, entries.count < 120 {
+                entries.append(AuraEntry(date: date, snapshot: snapshot))
+                date += 15
+            }
+        }
+        entries.append(AuraEntry(date: end.addingTimeInterval(20), snapshot: nil))
+        return entries
     }
 
     private func load() -> WidgetSnapshot? {
