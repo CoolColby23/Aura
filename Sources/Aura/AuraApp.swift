@@ -10,10 +10,17 @@ struct AuraApp: App {
     @State private var updateManager = UpdateManager()
 
     init() {
+        let opened = Self.openModel()
+        _model = State(initialValue: opened)
+        // Quitting waits for this, so the play in progress is recorded first.
+        AppDelegate.finishBeforeQuit = { await opened.finishShutdown() }
+    }
+
+    private static func openModel() -> AppModel {
         let launchInDemoMode = CommandLine.arguments.contains("--demo")
         do {
             let store = try PersistenceStore()
-            _model = State(initialValue: AppModel(store: store, launchInDemoMode: launchInDemoMode))
+            return AppModel(store: store, launchInDemoMode: launchInDemoMode)
         } catch {
             do {
                 let store = try PersistenceStore(inMemory: true)
@@ -21,7 +28,7 @@ struct AuraApp: App {
                 fallback.usingTemporaryStore = true
                 fallback.persistenceIssue =
                     "Aura could not open its local database. It is running with temporary data so the original store remains untouched. \(Redactor.redact(error.localizedDescription))"
-                _model = State(initialValue: fallback)
+                return fallback
             } catch {
                 fatalError("Aura could not create a recovery data store: \(Redactor.redact(error.localizedDescription))")
             }
@@ -178,6 +185,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         UNUserNotificationCenter.current().delegate = self
     }
+
+    static var finishBeforeQuit: (() async -> Void)?
+    private var isFinishing = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let finish = Self.finishBeforeQuit else { return .terminateNow }
+        guard !isFinishing else { return .terminateLater }
+        isFinishing = true
+        var replied = false
+        func reply() {
+            guard !replied else { return }
+            replied = true
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        Task { @MainActor in
+            await finish()
+            reply()
+        }
+        // Never hold up a quit, logout, or update if something is stuck.
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            reply()
+        }
+        return .terminateLater
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 

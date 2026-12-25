@@ -69,7 +69,9 @@ final class AppModel {
     @ObservationIgnored private var pendingScrobbleSessionIDs: Set<UUID> = []
     @ObservationIgnored private var sectionObserver: NSObjectProtocol?
     @ObservationIgnored private var privateModeIntentObserver: NSObjectProtocol?
-    @ObservationIgnored private var terminationObserver: NSObjectProtocol?
+    @ObservationIgnored private var shutdownTask: Task<Void, Never>?
+    @ObservationIgnored private let checkpoints: SessionCheckpointStore?
+    @ObservationIgnored private var lastCheckpointAt = Date.distantPast
     @ObservationIgnored private var maintenanceTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
 
@@ -83,6 +85,7 @@ final class AppModel {
         artworkService: ArtworkService? = nil
     ) {
         self.store = store
+        self.checkpoints = store.storeURL.map(SessionCheckpointStore.init(storeURL:))
         self.preferences = preferences
         self.notifications = notifications
         self.clock = clock
@@ -120,13 +123,6 @@ final class AppModel {
                 }
             }
         }
-        terminationObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.shutdown() }
-        }
     }
 
     func start() {
@@ -149,7 +145,7 @@ final class AppModel {
         queue.onConnectionIssue = { [weak self] error in self?.updateLastFMStatus(for: error) }
         queue.canSubmit = { [weak self] in
             guard let self else { return false }
-            return self.preferences.lastFMEnabled && self.allowsExternalPublishing
+            return self.started && self.preferences.lastFMEnabled && self.allowsExternalPublishing
         }
         queue.onCapacity = { [weak self] message in
             Task { @MainActor in
@@ -164,6 +160,7 @@ final class AppModel {
         store.rearmScrobblesAbandonedByAttemptLimit(now: clock.now)
         queue.start()
         monitoringTask = Task {
+            await restoreCheckpoint()
             await monitor.setEnabledProviders(preferences.enabledPlaybackProviders)
             await monitor.setProviderPriority(preferences.playbackProviderOrder)
             await monitor.setDemoModeEnabled(demoModeEnabled)
@@ -191,6 +188,7 @@ final class AppModel {
                     await tracker.ingest(value),
                     finalizedArtworkData: changedTrack ? previousArtworkData : artworkData
                 )
+                await saveCheckpointIfNeeded(force: changedTrack)
                 // Publish the new metadata immediately. Artwork is allowed to arrive in a
                 // second update so a catalog lookup never delays the song transition.
                 await updateDiscord()
@@ -221,6 +219,7 @@ final class AppModel {
         }
     }
 
+    /// Ends the play in progress and records it. Safe to call more than once.
     func shutdown() {
         guard started else { return }
         started = false
@@ -229,12 +228,35 @@ final class AppModel {
         queue.stop()
         privacyTask?.cancel()
         maintenanceTask?.cancel()
-        Task {
-            if let session = await tracker.shutdown() {
-                await MainActor.run { finalize(session, artworkData: artworkData) }
+        shutdownTask = Task {
+            if let session = await tracker.shutdown(at: clock.now) {
+                finalize(session, artworkData: artworkData)
             }
+            await saveCheckpointIfNeeded(force: true)
+            WidgetSnapshotService.publishStopped(isPrivate: isPrivate, at: clock.now)
             await discord.clear(); await monitor.stop()
         }
+    }
+
+    /// Waits for `shutdown()` to finish so quitting cannot cut it short.
+    func finishShutdown() async {
+        shutdown()
+        await shutdownTask?.value
+    }
+
+    private func restoreCheckpoint() async {
+        // Demo playback must not end, or be mistaken for, a real play.
+        guard !demoModeEnabled, let saved = checkpoints?.load() else { return }
+        pendingScrobbleSessionIDs.formUnion(saved.approvedSessionIDs)
+        await tracker.restore(saved.tracker)
+    }
+
+    private func saveCheckpointIfNeeded(force: Bool) async {
+        guard let checkpoints, !demoModeEnabled else { return }
+        guard force || clock.now.timeIntervalSince(lastCheckpointAt) >= IntegrationPolicy.checkpointInterval else { return }
+        lastCheckpointAt = clock.now
+        guard let tracker = await tracker.checkpoint() else { checkpoints.remove(); return }
+        checkpoints.save(.init(tracker: tracker, approvedSessionIDs: pendingScrobbleSessionIDs))
     }
 
     var canControlPlayback: Bool {
@@ -475,6 +497,13 @@ final class AppModel {
             persistentID: session.track.identity.persistentID
         )
         guard !isDemoSession || demoModeEnabled else { return }
+        if let index = recentSessions.firstIndex(where: { $0.id == session.id }) {
+            // A resumed play: keep what already happened to it.
+            let earlier = recentSessions.remove(at: index)
+            if session.outcome == .played, earlier.outcome == .queued || earlier.outcome == .submitted {
+                session.outcome = earlier.outcome
+            }
+        }
         recentSessions.insert(session, at: 0)
         if recentSessions.count > 200 { recentSessions.removeLast() }
         store.record(session, artworkData: artworkData)
@@ -542,7 +571,14 @@ final class AppModel {
         notifications.reset("queue-stuck")
         return queue.correct(id: id, title: title, artist: artist, album: album)
     }
-    func clearListeningHistory() { store.clearActivity() }
+    func clearListeningHistory() {
+        store.clearActivity()
+        recentSessions.removeAll()
+        Task {
+            await tracker.forgetFinishedSessions()
+            await saveCheckpointIfNeeded(force: true)
+        }
+    }
 
     /// How many plays a shorter retention period would delete right away.
     func playsOlderThan(days: Int) -> Int { store.activityCount(olderThanDays: days) }
@@ -823,7 +859,6 @@ final class AppModel {
         process.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$1\"", "aura-restart", Bundle.main.bundlePath]
         do {
             try process.run()
-            shutdown()
             NSApp.terminate(nil)
         } catch { persistenceRecoveryStatus = "Quit and reopen Aura to retry. \(error.localizedDescription)" }
     }
@@ -998,7 +1033,6 @@ final class AppModel {
     var privateUntil: Date? { isPrivate ? preferences.privateUntil : nil }
 
     private func updateLastFMStatus(for error: Error) {
-        guard preferences.lastFMEnabled || !lastFMUsername.isEmpty || lastFMStatus == .connecting else { return }
         let next: ServiceStatus =
             switch error as? LastFMError {
             case .some(let failure) where failure.needsReauthorization: .authorizationExpired

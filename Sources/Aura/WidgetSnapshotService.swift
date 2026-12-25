@@ -32,6 +32,11 @@ enum WidgetSnapshotService {
         )
     }
 
+    /// Leaves the widget in a truthful state once nothing is watching playback.
+    static func publishStopped(isPrivate: Bool, at date: Date) {
+        publish(.init(track: nil, state: .stopped, position: 0, observedAt: date, confidence: .high), isPrivate: isPrivate)
+    }
+
     static func publish(_ playback: PlaybackSnapshot, isPrivate: Bool) {
         let snapshot = snapshot(playback, isPrivate: isPrivate)
         let signature = [
