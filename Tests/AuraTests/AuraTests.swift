@@ -827,6 +827,21 @@ struct AdditionalPlaybackPlatformTests {
 
 @Suite("Last.fm transport", .serialized)
 struct LastFMTransportTests {
+    /// A test once signed in with the real account and sent it sample plays.
+    @Test func testsNeverReadTheRealCredentials() async {
+        #expect(CredentialStore.isTestProcess)
+        #expect(CredentialStore.defaultDirectory.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+        let store = CredentialStore()
+        for credential in Credential.allCases { #expect(await store.value(for: credential) == nil) }
+    }
+
+    @Test func aProOnlyRequestIsNotAnAccountProblem() {
+        let message = "Pro Required - The owner of this API key must have an active Pro subscription to call this method"
+        #expect(LastFMError.api(0, message).requiresProSubscription)
+        #expect(!LastFMError.api(9, "Invalid session key").requiresProSubscription)
+        #expect(!LastFMError.transport("Offline").requiresProSubscription)
+    }
+
     @Test func beginningAuthorizationDoesNotReplaceExistingSession() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

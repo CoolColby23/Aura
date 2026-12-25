@@ -499,6 +499,12 @@ private struct ListeningHistoryContent: View {
 
     // MARK: Last.fm
 
+    private var profileLibraryURL: URL? {
+        guard !model.lastFMUsername.isEmpty else { return nil }
+        return URL(string: "https://www.last.fm/user")?
+            .appending(path: model.lastFMUsername).appending(path: "library")
+    }
+
     private var lastFMRemoteSection: some View {
         let tracks = filteredRemoteTracks
         return AuraSection(
@@ -513,6 +519,19 @@ private struct ListeningHistoryContent: View {
                 ) {
                     Button("Open Last.fm Settings") { model.openSettings(.lastFM) }
                         .auraButton(prominent: true)
+                }
+                .auraSurface()
+            } else if model.lastFMHistoryNeedsPro, tracks.isEmpty {
+                AuraEmptyState(
+                    symbol: "lock",
+                    title: "Last.fm limits this list to Pro",
+                    message:
+                        "Last.fm only shares recent scrobbles when the owner of the API key has a Pro subscription. Scrobbling uses a separate request."
+                ) {
+                    if let url = profileLibraryURL {
+                        Link("View Scrobbles on Last.fm", destination: url)
+                            .auraButton(prominent: true)
+                    }
                 }
                 .auraSurface()
             } else if let error = model.lastFMRemoteTracksError, tracks.isEmpty {
@@ -693,6 +712,7 @@ private struct StatBlock: View {
                 Text(item.label)
                     .auraEyebrow()
                     .foregroundStyle(.secondary)
+                    .fixedSize()
                 if item.help != nil {
                     Image(systemName: "info.circle")
                         .font(.caption2)

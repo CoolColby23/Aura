@@ -49,6 +49,7 @@ final class AppModel {
     var lastFMRemoteTracks: [LastFMRemoteTrack] = []
     var lastFMRemoteTracksUpdatedAt: Date?
     var lastFMRemoteTracksError: String?
+    var lastFMHistoryNeedsPro = false
     var lastFMRemoteTracksLoading = false
     let preferences: Preferences
 
@@ -394,6 +395,7 @@ final class AppModel {
         lastFMRemoteTracks = []
         lastFMRemoteTracksUpdatedAt = nil
         lastFMRemoteTracksError = nil
+        lastFMHistoryNeedsPro = false
         store.log("lastfm", "Account disconnected")
     }
 
@@ -420,10 +422,17 @@ final class AppModel {
             lastFMRemoteTracks = tracks
             lastFMRemoteTracksUpdatedAt = clock.now
             lastFMRemoteTracksError = nil
+            lastFMHistoryNeedsPro = false
             if lastFMStatus != .connected { lastFMStatus = .connected }
         } catch {
+            let failure = error as? LastFMError
             lastFMRemoteTracksError = error.localizedDescription
-            updateLastFMStatus(for: error)
+            lastFMHistoryNeedsPro = failure?.requiresProSubscription == true
+            // Failing to read history says nothing about scrobbling unless the
+            // account or the connection is the cause.
+            if !lastFMHistoryNeedsPro, failure?.isAccountIssue == true || failure?.isConnectionIssue == true {
+                updateLastFMStatus(for: error)
+            }
         }
     }
 
@@ -1312,6 +1321,16 @@ enum DashboardSection: String, CaseIterable, Identifiable {
         case .queue: "tray.full";
         case .diagnostics: "stethoscope";
         case .settings: "gear"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .nowPlaying: "The current song and where it is shared"
+        case .history: "Your listens, trends and recent scrobbles"
+        case .queue: "Plays waiting to reach Last.fm"
+        case .diagnostics: "Connections, checks and support reports"
+        case .settings: "Preferences for Aura"
         }
     }
 

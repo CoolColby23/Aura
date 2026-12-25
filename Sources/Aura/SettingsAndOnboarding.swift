@@ -167,28 +167,29 @@ struct OnboardingView: View {
                 text: "Add the API key and shared secret from your Last.fm API account, then authorize Aura in your browser."
             ) {
                 VStack(spacing: BrandSpacing.sm) {
-                    SecureField("API key", text: $model.credentialDraft.lastFMAPIKey)
-                        .textFieldStyle(.roundedBorder)
-                    SecureField("Shared secret", text: $model.credentialDraft.lastFMSecret)
-                        .textFieldStyle(.roundedBorder)
-                    HStack {
-                        Button("Authorize in Browser") { Task { await model.beginLastFMAuthorization() } }
-                            .auraButton()
-                            .disabled(
-                                !model.hasStoredLastFMCredentials
-                                    && (model.credentialDraft.lastFMAPIKey.isEmpty
-                                        || model.credentialDraft.lastFMSecret.isEmpty)
-                            )
-                        Button("I’ve Authorized") { Task { await model.completeLastFMAuthorization() } }
-                            .auraButton()
-                            .disabled(model.lastFMStatus != .connecting)
-                        Spacer()
-                    }
-                    if !model.lastFMUsername.isEmpty {
+                    if !model.lastFMUsername.isEmpty, model.lastFMStatus != .authorizationExpired {
                         Label("Connected as \(model.lastFMUsername)", systemImage: "checkmark.circle.fill")
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(BrandColors.success)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        SecureField("API key", text: $model.credentialDraft.lastFMAPIKey)
+                            .textFieldStyle(.roundedBorder)
+                        SecureField("Shared secret", text: $model.credentialDraft.lastFMSecret)
+                            .textFieldStyle(.roundedBorder)
+                        HStack {
+                            Button("Authorize in Browser") { Task { await model.beginLastFMAuthorization() } }
+                                .auraButton()
+                                .disabled(
+                                    !model.hasStoredLastFMCredentials
+                                        && (model.credentialDraft.lastFMAPIKey.isEmpty
+                                            || model.credentialDraft.lastFMSecret.isEmpty)
+                                )
+                            Button("Complete Authorization") { Task { await model.completeLastFMAuthorization() } }
+                                .auraButton()
+                                .disabled(model.lastFMStatus != .connecting)
+                            Spacer()
+                        }
                     }
                     OnboardingToggleRow(
                         symbol: "checkmark.seal",

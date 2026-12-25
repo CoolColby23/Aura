@@ -12,6 +12,8 @@
 - Aura detects music as soon as it opens. Before, it waited until its window or menu had been opened once, so a login launch with the window closed recorded nothing.
 - Less work while music plays: views, widget and Discord update only when something changes, and the glow rests while you use another app.
 - Private Mode never sends track details to Apple's catalog search.
+- When Last.fm limits recent scrobbles to Pro API keys, History explains it and links to your profile, and Aura no longer marks the Last.fm connection as failed.
+- Sidebar rows no longer slide under the Private Mode control in a short window.
 
 ### Removed
 

@@ -37,6 +37,14 @@ extension LastFMError {
         }
     }
 
+    /// Last.fm limits some read-only requests to API keys whose owner subscribes to
+    /// Pro. Scrobbling is not one of them, so the account itself is healthy.
+    var requiresProSubscription: Bool {
+        guard case .api(_, let message) = self else { return false }
+        return message.localizedCaseInsensitiveContains("pro required")
+            || message.localizedCaseInsensitiveContains("pro subscription")
+    }
+
     var isConnectionIssue: Bool { if case .transport = self { true } else { false } }
 }
 

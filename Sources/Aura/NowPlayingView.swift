@@ -433,7 +433,7 @@ private struct NowPlayingPipeline: View {
         switch model.artworkLoadState {
         case .idle: "Artwork appears with the next track"
         case .loading: "Finding the best matching cover…"
-        case .available(let source): "Artwork from \(source.label)"
+        case .available(let source): source.label
         case .unavailable: "No trustworthy cover found"
         }
     }

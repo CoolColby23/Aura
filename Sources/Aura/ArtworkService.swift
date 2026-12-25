@@ -7,14 +7,12 @@ enum ArtworkSource: String, Sendable, Equatable {
 
     var label: String {
         switch self {
-        case .memoryCache: "Memory cache"
-        case .diskCache: "Disk cache"
-        case .playerURL: "Playback app"
-        case .localFile: "Local file"
-        case .embedded: "Embedded artwork"
-        case .appleMusic: "Apple Music"
-        case .appleCatalog: "Apple catalog"
-        case .generatedPlaceholder: "Designed placeholder"
+        case .memoryCache, .diskCache: "Saved artwork"
+        case .playerURL: "Artwork from the player"
+        case .localFile, .embedded: "Artwork from the music file"
+        case .appleMusic: "Artwork from Apple Music"
+        case .appleCatalog: "Artwork from Apple’s catalog"
+        case .generatedPlaceholder: "Placeholder artwork"
         }
     }
 }

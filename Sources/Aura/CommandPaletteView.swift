@@ -200,7 +200,7 @@ struct CommandPaletteView: View {
         let navigation = DashboardSection.allCases.filter { $0 != .settings }.map { section in
             PaletteCommand(
                 id: "section.\(section.rawValue)", title: section.title,
-                detail: "Go to \(section.title)", group: "Pages", symbol: section.symbol,
+                detail: section.summary, group: "Pages", symbol: section.symbol,
                 keywords: section.rawValue
             ) { model.navigate(to: section) }
         }

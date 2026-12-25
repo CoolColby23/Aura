@@ -22,7 +22,7 @@ struct DashboardView: View {
                 .toolbar(removing: .title)
                 .toolbar {
                     ToolbarItem(placement: .navigation) {
-                        Button("Quick Open", systemImage: "command") {
+                        Button("Quick Open", systemImage: "magnifyingglass") {
                             model.commandPalettePresented = true
                         }
                         .help("Quick Open (⌘K)")
@@ -72,6 +72,24 @@ private struct DashboardSidebar: View {
     @State private var settingsExpanded = true
 
     var body: some View {
+        // The header and Private Mode control sit beside the list, not over it, so
+        // rows never scroll underneath them in a short window.
+        VStack(spacing: 0) {
+            SidebarHeader()
+                .padding(.horizontal, BrandSpacing.md)
+                .padding(.top, BrandSpacing.xs)
+                .padding(.bottom, BrandSpacing.sm)
+            navigationList
+            SidebarPrivacyBar()
+                .padding(.horizontal, BrandSpacing.sm)
+                .padding(.vertical, BrandSpacing.sm)
+        }
+        .onChange(of: model.selectedSection) { _, section in
+            if section == .settings { settingsExpanded = true }
+        }
+    }
+
+    private var navigationList: some View {
         List(selection: selection) {
             Section("Listen") {
                 ForEach(visibleSections([.nowPlaying, .history])) { section in
@@ -95,20 +113,6 @@ private struct DashboardSidebar: View {
         }
         .listStyle(.sidebar)
         .accessibilityIdentifier("dashboard.navigation")
-        .safeAreaInset(edge: .top, spacing: 0) {
-            SidebarHeader()
-                .padding(.horizontal, BrandSpacing.md)
-                .padding(.top, BrandSpacing.xs)
-                .padding(.bottom, BrandSpacing.sm)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            SidebarPrivacyBar()
-                .padding(.horizontal, BrandSpacing.sm)
-                .padding(.bottom, BrandSpacing.sm)
-        }
-        .onChange(of: model.selectedSection) { _, section in
-            if section == .settings { settingsExpanded = true }
-        }
     }
 
     private func row(for section: DashboardSection) -> some View {
