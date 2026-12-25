@@ -265,19 +265,25 @@ final class AppModel {
 
     func performPlaybackControl(_ command: PlaybackControlCommand) {
         guard canControlPlayback, let platform = snapshot.track?.platform else { return }
-        Task.detached(priority: .userInitiated) {
-            SystemPlaybackController.perform(command, platform: platform)
-        }
+        control { await SystemPlaybackController.perform(command, platform: platform) }
     }
 
     func seekPlayback(to position: TimeInterval) {
         guard let platform = snapshot.track?.platform, canControlPlayback else { return }
-        Task.detached { _ = SystemPlaybackController.seek(to: position, platform: platform) }
+        control { await SystemPlaybackController.seek(to: position, platform: platform) }
     }
 
     func adjustPlaybackVolume(by amount: Int) {
         guard let platform = snapshot.track?.platform, canControlPlayback else { return }
-        Task.detached { _ = SystemPlaybackController.adjustVolume(by: amount, platform: platform) }
+        control { await SystemPlaybackController.adjustVolume(by: amount, platform: platform) }
+    }
+
+    /// Sends a command to the player, then reads the result back immediately.
+    private func control(_ command: @escaping @Sendable () async -> Bool) {
+        Task { [monitor] in
+            _ = await command()
+            await monitor.requestPoll()
+        }
     }
 
     func retryCurrentArtwork() {
@@ -1132,11 +1138,13 @@ final class AppModel {
 
     private func applyProviderHealth(_ values: [PlaybackProviderID: ProviderHealth]) {
         for id in PlaybackProviderID.allCases {
+            // One missed answer is not worth a status change.
+            if values[id] == .notResponding { continue }
             let status: ServiceStatus =
                 switch values[id] ?? .inactive {
                 case .disabled: .disabled
                 case .available: .connected
-                case .inactive: .inactive
+                case .inactive, .notResponding: .inactive
                 case .permissionRequired: .awaitingPermission
                 case .unavailable(let message): .failed(Redactor.redact(message))
                 }

@@ -2,30 +2,74 @@ import AppKit
 import Darwin
 import Foundation
 
-struct AppleMusicPlaybackProvider: PlaybackProvider {
-    let id = PlaybackProviderID.appleMusic
-    func snapshot() async -> ProviderSnapshot {
-        let playback = PlaybackMonitor.readMusic()
-        let health: ProviderHealth =
-            playback.confidence == .low
-            ? .permissionRequired
-            : (playback.track == nil ? .inactive : .available)
-        return ProviderSnapshot(
-            provider: id, playback: playback.track == nil ? nil : playback,
-            health: health, observedAt: playback.observedAt
-        )
-    }
-}
+/// Reads a scriptable player and turns script failures into the right status.
+actor ScriptedPlaybackProvider: PlaybackProvider {
+    typealias Runner = @Sendable (String) async -> AppleScriptRunner.Output
 
-struct SpotifyPlaybackProvider: PlaybackProvider {
-    let id = PlaybackProviderID.spotify
+    nonisolated let id: PlaybackProviderID
+    private let source: String
+    private let isPlayerRunning: @Sendable () -> Bool
+    private let run: Runner
+    private let parse: @Sendable (String, Date) -> PlaybackSnapshot?
+    private var consecutiveFailures = 0
+    /// One slow answer is normal while a player launches or syncs its library.
+    static let toleratedFailures = 4
+
+    init(
+        id: PlaybackProviderID, source: String,
+        isPlayerRunning: @escaping @Sendable () -> Bool,
+        run: @escaping Runner = { await AppleScriptRunner.shared.run($0, keepsCompiled: true) },
+        parse: @escaping @Sendable (String, Date) -> PlaybackSnapshot?
+    ) {
+        self.id = id
+        self.source = source
+        self.isPlayerRunning = isPlayerRunning
+        self.run = run
+        self.parse = parse
+    }
+
+    static func appleMusic() -> ScriptedPlaybackProvider {
+        .init(
+            id: .appleMusic, source: PlaybackMonitor.musicScript,
+            isPlayerRunning: { !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty },
+            parse: { PlaybackMonitor.parseMusic($0, observedAt: $1) })
+    }
+
+    static func spotify() -> ScriptedPlaybackProvider {
+        .init(
+            id: .spotify, source: PlaybackMonitor.spotifyScript,
+            isPlayerRunning: { !NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").isEmpty },
+            parse: { PlaybackMonitor.parseSpotify($0, observedAt: $1) })
+    }
+
     func snapshot() async -> ProviderSnapshot {
-        let playback = PlaybackMonitor.readSpotify()
-        return ProviderSnapshot(
-            provider: id, playback: playback,
-            health: playback == nil ? .inactive : .available,
-            observedAt: playback?.observedAt ?? .now
-        )
+        guard isPlayerRunning() else {
+            consecutiveFailures = 0
+            return result(nil, .inactive)
+        }
+        let output = await run(source)
+        if let errorNumber = output.errorNumber {
+            switch PlayerScriptFailure(errorNumber: errorNumber) {
+            case .permission: return result(nil, .permissionRequired)
+            case .nothingPlaying: return result(nil, .inactive)
+            case .temporary:
+                consecutiveFailures += 1
+                return result(
+                    nil,
+                    consecutiveFailures <= Self.toleratedFailures
+                        ? .notResponding : .unavailable("\(id.displayName) is not responding. Try reopening it."))
+            }
+        }
+        consecutiveFailures = 0
+        // The position was read as the script finished, not when it was requested.
+        guard let playback = output.string.flatMap({ parse($0, Date()) }), playback.track != nil else {
+            return result(nil, .inactive)
+        }
+        return result(playback, .available)
+    }
+
+    private func result(_ playback: PlaybackSnapshot?, _ health: ProviderHealth) -> ProviderSnapshot {
+        ProviderSnapshot(provider: id, playback: playback, health: health, observedAt: playback?.observedAt ?? Date())
     }
 }
 
@@ -193,6 +237,26 @@ actor YTMDesktopClient {
     }
 }
 
+/// Waits for a private-framework callback, giving up after a second so a macOS
+/// change that drops the callback cannot stall playback detection for good.
+private func firstCallback<Value: Sendable>(
+    timeout: Duration = .seconds(1), _ start: (@escaping @Sendable (Value) -> Void) -> Void
+) async -> Value? {
+    let stream = AsyncStream<Value?>(bufferingPolicy: .bufferingOldest(1)) { continuation in
+        start { value in
+            continuation.yield(value)
+            continuation.finish()
+        }
+        Task {
+            try? await Task.sleep(for: timeout)
+            continuation.yield(nil)
+            continuation.finish()
+        }
+    }
+    for await value in stream { return value }
+    return nil
+}
+
 /// TIDAL does not expose an AppleScript dictionary. macOS's system Now Playing
 /// service is the only local metadata surface its desktop app participates in.
 /// This adapter dynamically loads that service so Aura still launches if
@@ -204,31 +268,46 @@ enum TidalNowPlayingProvider {
     private typealias PIDCallback = @convention(block) (Int32) -> Void
     private typealias PIDFunction = @convention(c) (DispatchQueue, @escaping PIDCallback) -> Void
 
+    /// macOS reports the position as of the last play, pause, or seek, so a playing
+    /// song has moved on since then.
+    static func position(elapsed: TimeInterval, reportedAt: Date?, rate: Double, duration: TimeInterval, now: Date) -> TimeInterval {
+        guard rate > 0, let reportedAt else { return elapsed }
+        let moved = elapsed + max(0, now.timeIntervalSince(reportedAt)) * rate
+        return duration > 0 ? min(moved, duration) : moved
+    }
+
     static func snapshot() async -> PlaybackSnapshot? {
-        guard let handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY) else { return nil }
-        defer { dlclose(handle) }
+        // Nothing to ask unless TIDAL is open; this runs on every idle poll.
+        let isRunning = NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier?.localizedCaseInsensitiveContains("tidal") == true
+        }
+        guard isRunning,
+            let handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY)
+        else { return nil }
+        // Left open on purpose: a late callback must not return into unloaded code.
         guard let infoSymbol = dlsym(handle, "MRMediaRemoteGetNowPlayingInfo"),
             let pidSymbol = dlsym(handle, "MRMediaRemoteGetNowPlayingApplicationPID")
         else { return nil }
         let infoFunction = unsafeBitCast(infoSymbol, to: InfoFunction.self)
         let pidFunction = unsafeBitCast(pidSymbol, to: PIDFunction.self)
-        let pid: Int32 = await withCheckedContinuation { continuation in
-            pidFunction(.main) { continuation.resume(returning: $0) }
-        }
-        guard let app = NSRunningApplication(processIdentifier: pid),
+        let pid: Int32? = await firstCallback { finish in pidFunction(.main) { finish($0) } }
+        guard let pid, let app = NSRunningApplication(processIdentifier: pid),
             app.bundleIdentifier?.localizedCaseInsensitiveContains("tidal") == true
         else { return nil }
-        let boxedInfo: UnsafeInfo = await withCheckedContinuation { continuation in
-            infoFunction(.main) { continuation.resume(returning: UnsafeInfo(value: $0 as? [String: Any])) }
+        let boxedInfo: UnsafeInfo? = await firstCallback { finish in
+            infoFunction(.main) { finish(UnsafeInfo(value: $0 as? [String: Any])) }
         }
-        let info = boxedInfo.value
+        let info = boxedInfo?.value
         guard let info,
             let title = info["kMRMediaRemoteNowPlayingInfoTitle"] as? String,
             let artist = info["kMRMediaRemoteNowPlayingInfoArtist"] as? String,
             let duration = (info["kMRMediaRemoteNowPlayingInfoDuration"] as? NSNumber)?.doubleValue
         else { return nil }
-        let position = (info["kMRMediaRemoteNowPlayingInfoElapsedTime"] as? NSNumber)?.doubleValue ?? 0
         let rate = (info["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? NSNumber)?.doubleValue ?? 0
+        let position = position(
+            elapsed: (info["kMRMediaRemoteNowPlayingInfoElapsedTime"] as? NSNumber)?.doubleValue ?? 0,
+            reportedAt: info["kMRMediaRemoteNowPlayingInfoTimestamp"] as? Date,
+            rate: rate, duration: duration, now: .now)
         let identifier = info["kMRMediaRemoteNowPlayingInfoUniqueIdentifier"] as? String ?? "\(artist)|\(title)|\(duration)"
         let artworkReference = (info["kMRMediaRemoteNowPlayingInfoArtworkData"] as? Data).map(ArtworkReference.embedded)
         let track = TrackMetadata(

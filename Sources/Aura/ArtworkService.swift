@@ -104,7 +104,7 @@ actor ArtworkService {
         var currentArtwork: Data?
         if track.platform == .appleMusic {
             for attempt in 0..<4 {
-                if let data = Self.readCurrentMusicArtwork(for: track), let cleaned = Self.extractImageBytes(data) {
+                if let data = await Self.readCurrentMusicArtwork(for: track), let cleaned = Self.extractImageBytes(data) {
                     currentArtwork = cleaned
                     break
                 }
@@ -377,7 +377,7 @@ actor ArtworkService {
         return nil
     }
 
-    nonisolated private static func readCurrentMusicArtwork(for track: TrackMetadata) -> Data? {
+    nonisolated private static func readCurrentMusicArtwork(for track: TrackMetadata) async -> Data? {
         // Stream tracks have a synthesized Aura identity, not a Music persistent ID.
         // Verify their metadata instead so their local cover can still be read.
         let expectedPersistentID = track.identity.persistentID
@@ -402,8 +402,7 @@ actor ArtworkService {
               end try
             end tell
             """
-        var error: NSDictionary?
-        return NSAppleScript(source: script)?.executeAndReturnError(&error).data
+        return await AppleScriptRunner.shared.run(script).data
     }
 }
 

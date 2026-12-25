@@ -32,8 +32,9 @@ struct ClosureAppClock: AppClock {
 }
 
 enum IntegrationPolicy {
-    static let playingPollInterval: TimeInterval = 1
-    static let idlePollInterval: TimeInterval = 2
+    static let playingPollInterval: TimeInterval = 3
+    static let idlePollInterval: TimeInterval = 5
+    static let playerEventFollowUpInterval: TimeInterval = 1
     static let youtubePollInterval: TimeInterval = 5
     static let providerHealthRefreshInterval: TimeInterval = 15
     static let scrobbleWorkerInterval: TimeInterval = 30
@@ -80,6 +81,8 @@ enum ProviderHealth: Sendable, Equatable {
     case available
     case inactive
     case permissionRequired
+    /// A brief failure to answer. The current play is kept on hold, not ended.
+    case notResponding
     case unavailable(String)
 }
 
@@ -138,11 +141,13 @@ actor PlaybackCoordinator {
             return selected
         }
 
-        activeProvider = nil
+        // A quiet moment from the active player is not proof that playback ended.
+        let unresolved = byProvider.values.contains { $0.health == .notResponding && $0.provider == activeProvider }
+        if !unresolved { activeProvider = nil }
         let permissionBlocked = ordered.contains { $0.health == .permissionRequired }
         return PlaybackSnapshot(
             track: nil, state: .stopped, position: 0, observedAt: now,
-            confidence: permissionBlocked ? .low : .high
+            confidence: permissionBlocked || unresolved ? .low : .high
         )
     }
 
