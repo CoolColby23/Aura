@@ -42,6 +42,7 @@ struct NowPlayingHomeTests {
         for scheme in [ColorScheme.light, .dark] {
             let theme = palette.theme(for: scheme)
             #expect(theme.primaryColor.contrastRatio(with: theme.canvas(for: scheme)) >= 3)
+            #expect(Color.white.contrastRatio(with: theme.fillUnderWhite) >= 4.5)
         }
     }
 

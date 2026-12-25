@@ -27,18 +27,13 @@ extension View {
 private struct AuraButtonModifier: ViewModifier {
     let prominent: Bool
     @Environment(\.appTheme) private var theme
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.controlActiveState) private var controlActiveState
 
     func body(content: Content) -> some View {
         if prominent {
-            // Cover colors range from near white to near black, so the label is
-            // chosen against the fill. A window in the background drops the fill.
-            let label = content.foregroundStyle(isEnabled && controlActiveState != .inactive ? AnyShapeStyle(theme.onPrimaryColor) : AnyShapeStyle(.secondary))
             if #available(macOS 26, *) {
-                label.buttonStyle(.glassProminent).tint(theme.primaryColor)
+                content.buttonStyle(.glassProminent).tint(theme.fillUnderWhite)
             } else {
-                label.buttonStyle(.borderedProminent).tint(theme.primaryColor)
+                content.buttonStyle(.borderedProminent).tint(theme.fillUnderWhite)
             }
         } else if #available(macOS 26, *) {
             content.buttonStyle(.glass)

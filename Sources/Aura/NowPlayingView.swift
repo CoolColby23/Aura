@@ -431,7 +431,7 @@ private struct ConnectionStrip: View {
             role: "Presence",
             name: "Discord",
             symbol: "bubble.left.and.bubble.right.fill",
-            statusTitle: model.isPrivate ? "Paused" : model.discordStatus.presentationLabel,
+            statusTitle: model.isPrivate ? "Paused" : model.discordStatus == .inactive ? "Ready" : model.discordStatus.presentationLabel,
             statusTint: model.isPrivate ? BrandColors.warning : model.discordStatus.tintColor
         ) {
             Text(discordDetail)
@@ -461,7 +461,7 @@ private struct ConnectionStrip: View {
             role: "Scrobbling",
             name: "Last.fm",
             symbol: "dot.radiowaves.left.and.right",
-            statusTitle: model.preferences.lastFMEnabled ? presentation.status.title : "Off",
+            statusTitle: lastFMTitle,
             statusTint: tint
         ) {
             VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
@@ -494,6 +494,12 @@ private struct ConnectionStrip: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(presentation.accessibilitySummary)
+    }
+
+    private var lastFMTitle: String {
+        guard model.preferences.lastFMEnabled else { return "Off" }
+        let status = model.captureStatus.status
+        return status == .detecting && model.snapshot.track == nil ? "Ready" : status.title
     }
 
     private var isWaiting: Bool { model.snapshot.track == nil && [.inactive, .connected].contains(model.musicStatus) }

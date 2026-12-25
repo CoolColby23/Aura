@@ -77,36 +77,64 @@ private struct DashboardSidebar: View {
         }
     }
 
+    /// Drawn here rather than with a sidebar list, whose selection takes the system
+    /// accent color and fights with the cover beside it.
     private var navigationList: some View {
-        List(selection: selection) {
-            ForEach(visibleSections([.nowPlaying, .history, .queue, .diagnostics, .settings])) { section in
-                row(for: section)
+        let sections = visibleSections([.nowPlaying, .history, .queue, .diagnostics, .settings])
+        return VStack(spacing: 2) {
+            ForEach(sections) { row(for: $0) }
+        }
+        .padding(.horizontal, BrandSpacing.sm)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .focusable(interactions: .activate)
+        .onMoveCommand { direction in
+            guard let index = sections.firstIndex(of: model.selectedSection) else { return }
+            switch direction {
+            case .up where index > 0: model.navigate(to: sections[index - 1])
+            case .down where index < sections.count - 1: model.navigate(to: sections[index + 1])
+            default: break
             }
         }
-        .listStyle(.sidebar)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sidebar")
         .accessibilityIdentifier("dashboard.navigation")
     }
 
     private func row(for section: DashboardSection) -> some View {
-        Label(section.title, systemImage: section.symbol)
-            .badge(section == .queue ? pendingRecords.count : 0)
-            .tag(section)
-            .accessibilityIdentifier("dashboard.section.\(section.id.rawValue)")
-            .contextMenu {
-                if section.canBeHidden {
-                    Button("Hide from Sidebar", systemImage: "eye.slash") {
-                        model.preferences.toggleDashboardSection(section)
-                        if model.selectedSection == section { model.navigate(to: .nowPlaying) }
-                    }
+        let isSelected = model.selectedSection == section
+        return Button {
+            model.navigate(to: section)
+        } label: {
+            HStack(spacing: BrandSpacing.sm) {
+                Image(systemName: section.symbol)
+                    .frame(width: 22)
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                Text(section.title)
+                Spacer(minLength: 0)
+                if section == .queue, !pendingRecords.isEmpty {
+                    Text(pendingRecords.count.formatted())
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
             }
-    }
-
-    private var selection: Binding<DashboardSection?> {
-        Binding(
-            get: { model.selectedSection },
-            set: { if let section = $0 { model.navigate(to: section) } }
-        )
+            .fontWeight(isSelected ? .semibold : .regular)
+            .lineLimit(1)
+            .padding(.horizontal, BrandSpacing.sm)
+            .padding(.vertical, 7)
+            .background(.primary.opacity(isSelected ? 0.12 : 0), in: .rect(cornerRadius: BrandRadius.xs, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("dashboard.section.\(section.id.rawValue)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .contextMenu {
+            if section.canBeHidden {
+                Button("Hide from Sidebar", systemImage: "eye.slash") {
+                    model.preferences.toggleDashboardSection(section)
+                    if model.selectedSection == section { model.navigate(to: .nowPlaying) }
+                }
+            }
+        }
     }
 
     private func visibleSections(_ sections: [DashboardSection]) -> [DashboardSection] {
