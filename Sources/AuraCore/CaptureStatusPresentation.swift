@@ -1,14 +1,11 @@
 import Foundation
 
-/// Platform-neutral copy and state for explaining scrobble capture to a person.
-/// Operational models remain platform-specific; both apps translate their state
-/// into this small presentation contract so equivalent situations read alike.
+/// Copy and state for explaining scrobble capture to a person.
 ///
-/// The wording and iconography live here rather than in either app's view layer.
-/// When each app carried its own `switch`, the two drifted — the same recovery
-/// action was labelled "Retry Queue" on iPhone and "Review Queue" on the Mac.
+/// The wording and iconography live here rather than in the views, so the window,
+/// the menu bar and VoiceOver describe the same situation identically.
 public struct CaptureStatusPresentation: Codable, Hashable, Sendable, Identifiable {
-    /// How a status should read emotionally, so each app can map it onto its own
+    /// How a status should read emotionally, so a view can map it onto its
     /// palette without restating which statuses are good, busy, or alarming.
     public enum Tone: String, Codable, CaseIterable, Sendable {
         /// Finished successfully.
@@ -79,9 +76,7 @@ public struct CaptureStatusPresentation: Codable, Hashable, Sendable, Identifiab
         case reconnectLastFM
         case retryQueue
         case disablePrivateMode
-        /// Re-scan recently played music now instead of waiting for the next
-        /// scheduled reconciliation. Distinct from `openSettings`, which the
-        /// iPhone app previously overloaded for this.
+        /// Refresh the connected services now instead of waiting for the next check.
         case recheckNow
         case openSettings
 

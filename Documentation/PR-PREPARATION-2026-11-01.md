@@ -1,5 +1,8 @@
 # Aura working-tree recovery and PR preparation
 
+> Historical record. The iPhone companion and CloudKit work described here were
+> removed on 2026-12-24, so their files and release gates no longer apply.
+
 The original `release/2.0.1-preparation` tip is preserved as
 `backup/aura-before-reconcile-20261101`. All tracked and untracked product work
 was checkpointed in `3f92eb1` before reconciliation. An additional binary patch

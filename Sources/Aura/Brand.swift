@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The Aura palette. Values are canonical in `brand/design-tokens.md`; change them
-/// there first, then here and in `iOS/CompanionTheme.swift`.
+/// there first, then here.
 enum BrandColors {
     // The Aura sweep. Warm entry through to cool exit; used for the halo mark and
     // live playback state, and nowhere else.

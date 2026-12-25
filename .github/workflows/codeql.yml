@@ -29,16 +29,5 @@ jobs:
           languages: swift
           build-mode: manual
       - name: Build analyzed targets
-        run: |
-          swift build
-          AURA_REQUIRE_LOCAL_CONFIG=NO xcodebuild \
-            -project AuraiOS.xcodeproj \
-            -scheme AuraiOS \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            ARCHS="$(uname -m)" \
-            ONLY_ACTIVE_ARCH=YES \
-            CODE_SIGNING_ALLOWED=NO \
-            AURA_REQUIRE_LOCAL_CONFIG=NO \
-            build
+        run: swift build
       - uses: github/codeql-action/analyze@1fc58d04a4d4374f921bdac573c3811c240f9c26 # v4.39.2

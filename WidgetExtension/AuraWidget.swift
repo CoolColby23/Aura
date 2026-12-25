@@ -72,7 +72,7 @@ private struct AuraProvider: TimelineProvider {
 
 /// The widget cannot import the app module, so the brand values it needs are
 /// restated here. They are canonical in `brand/design-tokens.md`; change them
-/// there first, then in `Sources/Aura/Brand.swift`, `iOS/CompanionTheme.swift`,
+/// there first, then in `Sources/Aura/Brand.swift`,
 /// and here.
 private enum WidgetBrand {
     static let peach = Color(hex: 0xFF_C4_9B)
@@ -105,7 +105,7 @@ private extension Color {
     }
 }
 
-/// The Aura halo, matching `BrandMark` on macOS and `CompanionBrandMark` on iOS:
+/// The Aura halo, matching `BrandMark` in the app:
 /// a gradient ring with a small core and a blurred copy behind it for the glow.
 /// Proportions come from `brand/aura-symbol.svg` on its 64-point canvas.
 private struct WidgetBrandMark: View {

@@ -74,8 +74,8 @@ listings, mail, and feed readers:
 | `app-icon-1024.png` | 1024 × 1024 |
 | `touch-icon.png` | 1024 × 1024 |
 
-The app bundle ships no raster brand art. Both apps and the widget draw the halo
-natively — `BrandMark`, `CompanionBrandMark`, `WidgetBrandMark` — from the same
+The app bundle ships no raster brand art. The app and the widget draw the halo
+natively — `BrandMark` and `WidgetBrandMark` — from the same
 proportions as `aura-symbol.svg`, which is why the mark stays crisp at every size and
 why the exports above are deliverables rather than resources.
 

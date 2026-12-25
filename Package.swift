@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Aura",
-    platforms: [.macOS(.v15), .iOS(.v18)],
+    platforms: [.macOS(.v15)],
     products: [
         .library(name: "AuraCore", targets: ["AuraCore"]),
         .executable(name: "Aura", targets: ["Aura"]),

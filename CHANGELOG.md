@@ -12,10 +12,10 @@
 - Aura detects music as soon as it opens. Before, it waited until its window or menu had been opened once, so a login launch with the window closed recorded nothing.
 - Less work while music plays: views, widget and Discord update only when something changes, and the glow rests while you use another app.
 - Private Mode never sends track details to Apple's catalog search.
-- iPhone: Private Mode also stops now-playing updates and turns on without a network connection. Plays heard in Private Mode stay private afterwards.
-- iPhone: captured plays, plays that need review and failed plays are visible again under Listening. Background trouble is explained there instead of in repeated alerts.
-- iPhone: a submission Last.fm never answered is settled from your Last.fm history instead of staying stuck. Correcting the song that is playing no longer gets undone.
-- iPhone: capture writes far less to storage, and launch no longer flashes the sign-in screen.
+
+### Removed
+
+- The source-built iPhone companion, its CloudKit coordination, and their project, scripts and documentation. Aura is a Mac app. The code remains in Git history.
 
 ### Interface overhaul (Mac, menu bar, widget, website)
 
@@ -33,10 +33,9 @@
 
 - Keep failed credential writes out of the active in-memory configuration, clear stale YouTube Music playback after companion failures, and honor Last.fm's requested retry delay.
 - Try every Discord IPC socket slot so a stale socket cannot hide a running Discord instance.
-- Harden iPhone CloudKit coordination against duplicate submissions and transient fetch failures, and reject mismatched Last.fm authorization callbacks.
 
 - Update Sparkle to 2.10.0, including its macOS 27 delta-update fix, and refresh the CodeQL and GitHub release actions.
-- Keep plays Last.fm refuses for a future timestamp or the daily scrobble limit in the retry queue. Filtered artists, filtered tracks, and timestamps that are already too old still stop. Mac and iPhone now share that decision.
+- Keep plays Last.fm refuses for a future timestamp or the daily scrobble limit in the retry queue. Filtered artists, filtered tracks, and timestamps that are already too old still stop.
 - Show the Pending Plays recovery banner only when a play has stopped retrying, so a shared outage or rate limit does not ask someone to review Last.fm settings.
 
 - Make Return run the first matching Quick Open command and Escape dismiss the palette.

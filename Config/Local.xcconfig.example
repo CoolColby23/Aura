@@ -1,7 +1,0 @@
-// Copy to Local.xcconfig. Never commit that file.
-DEVELOPMENT_TEAM = YOUR_TEAM_ID
-AURA_MAC_BUNDLE_ID = com.example.Aura.mac
-AURA_IOS_BUNDLE_ID = com.example.Aura.ios
-// Optional paid-program capability. Leave blank for a local-only personal-team build.
-AURA_ICLOUD_CONTAINER =
-AURA_REQUIRE_LOCAL_CONFIG = YES

@@ -553,7 +553,7 @@ private struct RecentActivitySection: View {
     }
 }
 
-// Titles, symbols, and tone come from `AuraCore` so the Mac and iPhone
+// Titles, symbols, and tone come from `AuraCore` so every view
 // apps describe the same situation identically. Only the palette is local.
 extension CaptureStatusPresentation.Status {
     /// Status tone is semantic and fixed, with one exception: "active" is the app

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; navigate-to aura:" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; navigate-to aura:" />
     <title>Return to Aura</title>
     <style>
       :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Rounded", sans-serif; }
@@ -17,28 +17,14 @@
       h1 { font-size: 2rem; letter-spacing: -0.02em; margin: 0 0 0.75rem; }
       p { color: #a9a7bc; line-height: 1.5; }
       a { background: #5b5bf5; border-radius: 999px; box-shadow: 0 4px 12px rgba(91, 91, 245, 0.35); color: white; display: inline-block; font-weight: 700; margin-top: 1rem; padding: 0.9rem 1.4rem; text-decoration: none; }
-      [hidden] { display: none; }
     </style>
   </head>
   <body>
     <main>
       <div class="halo" aria-hidden="true"></div>
       <h1>Return to Aura</h1>
-      <p id="status">Authorization is complete. Returning you to the app…</p>
-      <a id="open-app" href="aura://lastfm-auth" hidden>Open Aura</a>
+      <p>If you approved access, go back to Aura to finish connecting Last.fm.</p>
+      <a href="aura://now-playing">Open Aura</a>
     </main>
-    <script>
-      const token = new URLSearchParams(window.location.search).get("token");
-      const status = document.querySelector("#status");
-      const link = document.querySelector("#open-app");
-
-      if (token) {
-        link.href = `aura://lastfm-auth?token=${encodeURIComponent(token)}`;
-        link.hidden = false;
-        window.location.replace(link.href);
-      } else {
-        status.textContent = "Last.fm did not provide an authorization token. Return to Aura and try again.";
-      }
-    </script>
   </body>
 </html>

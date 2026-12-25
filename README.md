@@ -51,7 +51,7 @@ The original submission checklist is retained in
 
 ## Road to version 2.0
 
-Version 2.0 renames the app from PresenceFM to Aura and rebuilds its visual identity, on top of the user-confirmed Apple Music history scrobbling on iPhone, the shared scrobble-confidence model across both apps, and stronger queue recovery on Mac. GitHub Releases use two channels:
+Version 2.0 renames the app from PresenceFM to Aura and rebuilds its visual identity, with a clearer scrobble-confidence model and stronger queue recovery. GitHub Releases use two channels:
 
 - **Production** — tags like `v2.0.0` publish as Latest and update the Sparkle appcast.
 - **Pre-release** — tags like `v2.0.0-beta.1` or `v2.0.0-rc.1` publish as Pre-release and never replace Latest.
@@ -123,12 +123,6 @@ swift test
 ./scripts/verify-package.sh
 open Aura.app
 ```
-
-### Source-built iPhone companion
-
-The repository also contains an iOS 18 Apple Music scrobbling companion. It is not an App Store product or a distributed binary: clone the repository, use a free Apple personal team and unique bundle identifier, then enter your Last.fm application credentials during onboarding. The default build is local-only; CloudKit coordination remains an optional paid-program capability. Start with [Config/README.md](Config/README.md) and the measured-behavior checklist in [Documentation/IOS-COMPANION.md](Documentation/IOS-COMPANION.md).
-
-Personal configuration lives in ignored `Config/Local.xcconfig`. Credentials and session tokens must never be committed.
 
 Aura includes Discord application ID `1525555974390153346`. Development builds can still override it under **Settings → Advanced** or with `AURA_DISCORD_APPLICATION_ID` while packaging.
 

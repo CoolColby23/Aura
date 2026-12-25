@@ -2,10 +2,9 @@
 
 These are the canonical values. They are mirrored in code by `BrandColors` /
 `BrandSpacing` / `BrandRadius` / `BrandMetrics` / `BrandTypography` in
-`Sources/Aura/Brand.swift` (macOS), by `CompanionBrand` / `CompanionSpacing` /
-`CompanionRadius` / `CompanionMetrics` in `iOS/CompanionTheme.swift`, and by
-`WidgetBrand` in `WidgetExtension/AuraWidget.swift`, which cannot import either
-app module. Change them here first, then in all three.
+`Sources/Aura/Brand.swift`, and by
+`WidgetBrand` in `WidgetExtension/AuraWidget.swift`, which cannot import the
+app module. Change them here first, then in both.
 
 ## Gradient
 
@@ -73,8 +72,7 @@ asked for at every call site. Nothing card-sized or larger is squarer than `radi
 - `radius-tile`: 28% of the tile's own edge — the tinted square behind a symbol, so
   tiles of different sizes read as one shape
 
-Album art in the iPhone app's Last.fm views is the one deliberate exception at 3, which
-matches Last.fm's own near-square grid. Artist art is a true circle, never a rounded
+Artist art is a true circle, never a rounded
 rectangle at half its frame.
 
 ## Component
@@ -89,7 +87,7 @@ describing the same component.
 - `capsule-padding`: 9 horizontal / 5 vertical — the interior of a tinted status
   or tag capsule
 - `tile-large`: 36 — the symbol tile on a card in a grid
-- `tile-medium`: 32 macOS / 30 iOS — the symbol tile on a list row or command result
+- `tile-medium`: 32 — the symbol tile on a list row or command result
 - `tile-small`: 28 — the symbol tile in the menu-bar panel
 - `card-padding`: 16 — a card's interior
 - `card-padding-compact`: 12 — a card in the menu-bar or sidebar column

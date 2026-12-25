@@ -1070,8 +1070,8 @@ final class AppModel {
         case .retryQueue:
             navigate(to: .queue)
         case .recheckNow:
-            // The Mac observes playback continuously, so the equivalent of the
-            // iPhone's re-scan is refreshing the integrations it depends on.
+            // Playback is observed continuously, so this refreshes the
+            // integrations it depends on.
             refreshDiscord()
             Task { await refreshLastFMRemoteHistory(force: true) }
         case .disablePrivateMode:

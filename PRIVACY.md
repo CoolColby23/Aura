@@ -13,7 +13,3 @@ Album artwork is read locally from the currently playing Apple Music track and k
 So that quitting or restarting does not lose or double-count the current song, Aura keeps its listening progress in an owner-only file, `playback-session.json`, beside its database. Clearing history clears finished songs from it too. "Older plays" in Data settings searches Aura's own earlier database copies on this Mac and adds plays only when you confirm.
 
 Private Mode clears Discord presence and suppresses Last.fm updates. Removing the app does not automatically remove its local application data.
-
-The source-built iPhone companion requests Apple Music access to read recently played songs. It stores reconciled activity locally and asks the user which historical plays to submit before sending selected scrobbles directly to Last.fm. Aura does not upload Apple Music history to a Aura server. iOS may suspend background work, so the companion does not claim continuous playback observation.
-
-On iPhone, Last.fm credentials and session tokens are stored in the device Keychain. Optional cross-device CloudKit coordination is disabled in the default local build and requires a separately configured entitlement-enabled build.
