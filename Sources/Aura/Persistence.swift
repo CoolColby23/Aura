@@ -278,7 +278,11 @@ final class PersistenceStore {
     func updateHistory(startedAt: Date, to outcome: SessionOutcome, note: ScrobbleNote? = nil) {
         let descriptor = FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.startedAt == startedAt })
         guard let rows = try? context.fetch(descriptor) else { return }
-        for row in rows where [.queued, .submitted, .failed].contains(row.storedOutcome.outcome) {
+        for row in rows {
+            let stored = row.storedOutcome
+            // Last.fm can accept a play just as it is removed from the queue.
+            let wasSentAnyway = outcome == .submitted && stored.note == .removed
+            guard wasSentAnyway || [.queued, .submitted, .failed].contains(stored.outcome) else { continue }
             row.outcomeRaw = StoredOutcome(outcome, note: note).raw
         }
     }
@@ -412,7 +416,8 @@ final class PersistenceStore {
     func removeScrobble(id: UUID) {
         let descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.id == id })
         guard let record = try? context.fetch(descriptor).first else { return }
-        updateHistory(startedAt: record.startedAt, to: .played, note: .removed)
+        // An accepted play stays listed for a moment; removing it takes nothing back.
+        if record.state != .submitted { updateHistory(startedAt: record.startedAt, to: .played, note: .removed) }
         context.delete(record)
         save()
     }
@@ -469,7 +474,7 @@ final class PersistenceStore {
         )
         guard let records = try? context.fetch(descriptor), !records.isEmpty else { return 0 }
         for record in records {
-            updateHistory(startedAt: record.startedAt, to: .played, note: .removed)
+            if state != .submitted { updateHistory(startedAt: record.startedAt, to: .played, note: .removed) }
             context.delete(record)
         }
         save()

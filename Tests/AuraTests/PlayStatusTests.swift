@@ -87,6 +87,39 @@ struct PlayStatusTests {
         #expect(try row(store).storedOutcome == StoredOutcome(.played, note: .removed))
     }
 
+    @Test func removingAnAcceptedPlayStillSaysScrobbled() async throws {
+        let store = try PersistenceStore(inMemory: true)
+        let queue = ScrobbleQueue(store: store, client: ScriptedLastFM())
+        let play = session(outcome: .queued)
+        store.record(play)
+        store.enqueue(play)
+        await queue.process()
+        let id = try #require(try store.context.fetch(FetchDescriptor<ScrobbleRecord>()).first?.id)
+        store.removeScrobble(id: id)
+        #expect(try row(store).status == .scrobbled)
+    }
+
+    @Test func aPlayAcceptedWhileBeingRemovedSaysScrobbled() throws {
+        let store = try PersistenceStore(inMemory: true)
+        let play = session(outcome: .queued)
+        store.record(play)
+        store.enqueue(play)
+        let id = try #require(try store.context.fetch(FetchDescriptor<ScrobbleRecord>()).first?.id)
+        store.removeScrobble(id: id)
+        store.updateHistory(startedAt: play.startedAt, to: .submitted)
+        #expect(try row(store).status == .scrobbled)
+    }
+
+    @Test func recoveredPlaysDoNotLookLikeTheyAreWaiting() throws {
+        let store = try PersistenceStore(inMemory: true)
+        try store.insertRecovered([
+            .init(
+                id: UUID(), title: "Song", artist: "Artist", album: nil, startedAt: .now, outcomeRaw: "queued", persistentID: nil,
+                duration: 200, trackDuration: 200, listenedTime: 120, finalizedAt: nil, platformRaw: nil)
+        ])
+        #expect(try row(store).status == .scrobbled)
+    }
+
     @Test func playsSentByEarlierVersionsStopWaiting() throws {
         let store = try PersistenceStore(inMemory: true)
         let sent = session(track("Sent"), startedAt: .now.addingTimeInterval(-900), outcome: .queued)

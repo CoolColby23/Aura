@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ -n "${GITHUB_BASE_REF:-}" ]]; then
-    git fetch --no-tags --depth=1 origin "${GITHUB_BASE_REF}"
+    git fetch --no-tags origin "${GITHUB_BASE_REF}"
     files="$(git diff --diff-filter=ACMR --name-only "origin/${GITHUB_BASE_REF}"...HEAD -- '*.swift')"
 else
     files="$({

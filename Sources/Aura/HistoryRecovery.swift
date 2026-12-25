@@ -103,5 +103,7 @@ extension PersistenceStore {
             context.rollback()
             throw error
         }
+        // Older copies marked every sent play as waiting.
+        settleSentPlays()
     }
 }
