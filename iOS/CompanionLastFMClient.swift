@@ -9,18 +9,23 @@ enum CompanionLastFMError: LocalizedError {
     case rejected(String)
     /// Last.fm refused this play for a reason that can clear. `after` is the minimum wait.
     case retryLater(String, after: TimeInterval)
+    /// Last.fm refused the account or API key itself, before looking at the play.
+    case account(String)
     var errorDescription: String? {
         switch self {
         case .configuration: "Enter your Last.fm API credentials in Aura."
         case .unauthorized: "Connect Last.fm in Settings."
         case .accountChanged: "Last.fm account changed before submission. The listen remains queued."
         case .invalidResponse: "Last.fm returned an invalid response."
-        case .api(let message), .rejected(let message), .retryLater(let message, _): message
+        case .api(let message), .rejected(let message), .retryLater(let message, _), .account(let message): message
         }
     }
 
     /// True when resubmitting the same play cannot succeed.
     var isTerminal: Bool { if case .rejected = self { true } else { false } }
+
+    /// True when nothing can be submitted until the person reconnects.
+    var needsReconnection: Bool { if case .account = self { true } else { false } }
 
     /// How long to wait before another attempt. Terminal refusals are not retried.
     var retryDelay: TimeInterval? {
@@ -38,7 +43,7 @@ enum CompanionSubmissionRetryPolicy {
         case is CancellationError: true  // Only rate-slot sleep; URLSession uses URLError.cancelled.
         case let failure as CompanionLastFMError:
             switch failure {
-            case .retryLater, .accountChanged, .configuration: true
+            case .retryLater, .accountChanged, .configuration, .account: true
             default: false
             }
         case let failure as URLError:
@@ -251,17 +256,28 @@ actor CompanionLastFMClient {
             earliestRequest = max(earliestRequest, Date().addingTimeInterval(retryAfter))
             throw CompanionLastFMError.retryLater("Last.fm is busy. Aura will retry automatically.", after: retryAfter)
         }
-        guard (200...299).contains(http.statusCode),
-            let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { throw CompanionLastFMError.invalidResponse }
-        if let message = object["message"] as? String {
-            let code = (object["error"] as? Int) ?? (object["error"] as? String).flatMap(Int.init)
-            if code == 29 || code == 11 || code == 16 {
-                earliestRequest = max(earliestRequest, Date().addingTimeInterval(30))
-                throw CompanionLastFMError.retryLater(message, after: 30)
+        // Last.fm sends most of its own refusals with a 4xx status, so read the
+        // error before judging the status.
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if let failure = Self.failure(in: object ?? [:]) {
+            if case .retryLater(_, let after) = failure {
+                earliestRequest = max(earliestRequest, Date().addingTimeInterval(after))
             }
-            throw CompanionLastFMError.api(message)
+            throw failure
         }
+        guard (200...299).contains(http.statusCode), let object else { throw CompanionLastFMError.invalidResponse }
         return object
+    }
+
+    /// Sorts a Last.fm error body by what it proves about the request.
+    static func failure(in object: [String: Any]) -> CompanionLastFMError? {
+        let code = (object["error"] as? Int) ?? (object["error"] as? String).flatMap(Int.init)
+        guard let message = (object["message"] as? String) ?? code.map({ "Last.fm returned error \($0)." }) else { return nil }
+        return switch code {
+        case 11, 16, 29: .retryLater(message, after: 30)
+        case 4, 9, 10, 14, 15, 17, 26: .account(message)
+        case 6, 7, 13: .rejected(message)
+        default: .api(message)
+        }
     }
 }

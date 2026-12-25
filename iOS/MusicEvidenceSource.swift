@@ -17,8 +17,33 @@ actor AppleMusicEvidenceSource: PlaybackEvidenceSource {
     private var accumulated: TimeInterval = 0
     private var lastPosition: TimeInterval?
     private var lastObservedAt: Date?
+    /// Apple's play counts as of the last completed scan. The library fallback
+    /// has only a total and one date per song, so without this every scan would
+    /// invent new times for plays it already offered.
+    private var knownPlayCounts: [String: Int]
+    private var scannedPlayCounts: [String: Int] = [:]
+    private static let playCountsKey = "companionLibraryPlayCounts"
 
-    init(deviceID: UUID) { self.deviceID = deviceID }
+    init(deviceID: UUID) {
+        self.deviceID = deviceID
+        knownPlayCounts = UserDefaults.standard.dictionary(forKey: Self.playCountsKey) as? [String: Int] ?? [:]
+    }
+
+    /// Call once the plays from `reconcile` are saved.
+    func confirmReconciled() {
+        guard !scannedPlayCounts.isEmpty else { return }
+        knownPlayCounts.merge(scannedPlayCounts) { $1 }
+        scannedPlayCounts = [:]
+        UserDefaults.standard.set(knownPlayCounts, forKey: Self.playCountsKey)
+    }
+
+    /// How many plays a song gained since the last scan. A first full import
+    /// offers the whole count; a first incremental check can vouch only for the
+    /// play Apple dated.
+    static func newPlays(total: Int, known: Int?, isFullScan: Bool) -> Int {
+        guard let known else { return isFullScan ? max(1, total) : 1 }
+        return max(1, total - known)
+    }
 
     func requestAuthorization() async -> MusicAuthorization.Status { await MusicAuthorization.request() }
     func establishBaseline() async throws -> CaptureBaseline { CaptureBaseline() }
@@ -123,12 +148,15 @@ actor AppleMusicEvidenceSource: PlaybackEvidenceSource {
             platform = .appleMusic
         }
         let duration: TimeInterval? = item.playbackDuration > 0 ? item.playbackDuration : nil
+        let countKey = String(item.persistentID)
+        scannedPlayCounts[countKey] = item.playCount
         // Last.fm's batch scanner represents the media item's play count as
         // repeated scrobbles. Space inferred timestamps far enough apart that
         // the merge engine keeps each play distinct while the newest play
         // remains anchored to Apple's last-played date.
         let dates = Self.inferredPlayDates(
-            lastPlayedAt: played, playCount: item.playCount,
+            lastPlayedAt: played,
+            playCount: Self.newPlays(total: item.playCount, known: knownPlayCounts[countKey], isFullScan: date == .distantPast),
             duration: duration, since: date)
         return dates.map { startedAt in
             let metadata = ScrobbleMetadata(

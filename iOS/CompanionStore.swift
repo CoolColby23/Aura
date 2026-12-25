@@ -32,8 +32,13 @@ enum CompanionStoreError: LocalizedError {
 }
 
 actor CompanionStore {
+    /// Listening progress alone changes about once a second. Writing it this
+    /// often is enough: a crash loses at most this much progress, never a play.
+    private static let progressWriteInterval: TimeInterval = 15
     private let fileURL: URL
     private var snapshot: CompanionSnapshot
+    private var lastWrite = Date.distantPast
+    private var hasUnwrittenProgress = false
 
     init(fileURL: URL? = nil) {
         let applicationSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -44,6 +49,7 @@ actor CompanionStore {
         if let data = try? Data(contentsOf: readableURL) {
             if let decoded = try? JSONDecoder.companion.decode(CompanionSnapshot.self, from: data) {
                 snapshot = decoded
+                snapshot.listens = decoded.listens.map(EvidenceReducer.compact)
             } else {
                 // A ledger this build cannot read is not an empty ledger. Starting
                 // from `.empty` here would let the next persist() overwrite real
@@ -83,12 +89,26 @@ actor CompanionStore {
         let original = snapshot
         do {
             let listen = try ingestWithoutPersisting(evidence)
-            try persist()
+            let prior = original.listens.first { $0.id == listen.id }
+            let isOnlyProgress =
+                original.listens.count == snapshot.listens.count && prior?.state == listen.state
+                && prior?.reviewReason == listen.reviewReason && prior?.canonicalMetadata == listen.canonicalMetadata
+            let sinceWrite = Date.now.timeIntervalSince(lastWrite)
+            if isOnlyProgress, (0..<Self.progressWriteInterval).contains(sinceWrite) {
+                hasUnwrittenProgress = true
+            } else {
+                try persist()
+            }
             return listen
         } catch {
             snapshot = original
             throw error
         }
+    }
+
+    /// Writes progress that `ingest` held back. Call before the app is suspended.
+    func flush() throws {
+        if hasUnwrittenProgress { try persist() }
     }
 
     func ingest(_ evidence: [PlaybackEvidence]) throws {
@@ -106,15 +126,13 @@ actor CompanionStore {
     }
 
     private func ingestWithoutPersisting(_ evidence: PlaybackEvidence) throws -> CanonicalListen {
-        let duplicateIDs = Set(Dictionary(grouping: snapshot.listens, by: \.id).filter { $0.value.count > 1 }.keys)
         let metadata = evidence.originalMetadata
-        guard
-            !snapshot.listens.contains(where: {
-                duplicateIDs.contains($0.id)
-                    && $0.canonicalMetadata.title.presenceNormalized == metadata.title.presenceNormalized
-                    && $0.canonicalMetadata.artist.presenceNormalized == metadata.artist.presenceNormalized
-                    && SamePlayWindow.contains($0.canonicalMetadata, metadata)
-            })
+        let samePlay = snapshot.listens.filter {
+            SamePlayWindow.contains($0.canonicalMetadata, metadata)
+                && $0.canonicalMetadata.title.presenceNormalized == metadata.title.presenceNormalized
+                && $0.canonicalMetadata.artist.presenceNormalized == metadata.artist.presenceNormalized
+        }
+        guard samePlay.allSatisfy({ match in snapshot.listens.count { $0.id == match.id } == 1 })
         else { throw CompanionStoreError.ambiguousListenID }
         let merger = DefaultEvidenceMerger(); let decision = merger.merge(evidence, into: snapshot.listens)
         let baseline = snapshot.baseline ?? CaptureBaseline(establishedAt: evidence.capturedAt)
@@ -152,6 +170,16 @@ actor CompanionStore {
         snapshot.listens[index].failureReason = failureReason
         try persist()
     }
+    /// Hands a play back to the person because its earlier submission can be
+    /// neither confirmed nor ruled out.
+    func requireReview(_ reason: ReviewReason, for id: String) throws {
+        guard snapshot.listens.filter({ $0.id == id }).count == 1,
+            let index = snapshot.listens.firstIndex(where: { $0.id == id })
+        else { return }
+        snapshot.listens[index].state = .review
+        snapshot.listens[index].reviewReason = reason
+        try persist()
+    }
     func setState(_ state: ListenState, for ids: Set<String>) throws {
         guard !ids.isEmpty else { return }
         for index in snapshot.listens.indices where ids.contains(snapshot.listens[index].id) {
@@ -185,6 +213,12 @@ actor CompanionStore {
             for index in snapshot.listens.indices where [.listening, .queued].contains(snapshot.listens[index].state) {
                 snapshot.listens[index].state = .privateListen
             }
+        } else {
+            // Part of this play was heard in Private Mode, so it stays private
+            // even if it reaches the scrobble threshold afterwards.
+            for index in snapshot.listens.indices where snapshot.listens[index].state == .listening {
+                snapshot.listens[index].state = .privateListen
+            }
         }
         try persist()
     }
@@ -201,11 +235,16 @@ actor CompanionStore {
 
     private func persist() throws {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder.pretty.encode(snapshot).write(to: fileURL, options: [.atomic, .completeFileProtectionUnlessOpen])
+        try JSONEncoder.ledger.encode(snapshot).write(to: fileURL, options: [.atomic, .completeFileProtectionUnlessOpen])
+        lastWrite = .now
+        hasUnwrittenProgress = false
     }
 }
 
 private extension JSONEncoder {
+    static var ledger: JSONEncoder {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]; encoder.dateEncodingStrategy = .iso8601; return encoder
+    }
     static var pretty: JSONEncoder {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; encoder.dateEncodingStrategy = .iso8601; return encoder
     }

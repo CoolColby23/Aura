@@ -94,6 +94,7 @@ private struct LastFMScrobblesScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             LastFMHeader(model: model, scan: scan)
+            CompanionCaptureStrip(model: model)
             if model.isLoadingLastFMHistory && model.lastFMTracks.isEmpty {
                 Spacer()
                 ProgressView("Loading scrobbles…")
@@ -287,28 +288,36 @@ private struct LastFMScanReviewScreen: View {
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .bottom) {
                 if !groups.isEmpty {
-                    Button {
-                        isSubmitting = true
-                        Task {
-                            await model.approveHistoricalImports(ids: selectedIDs)
-                            isSubmitting = false
-                            if model.historicalImportItems.isEmpty { dismiss() }
+                    VStack(spacing: 8) {
+                        if groups.contains(where: { $0.ids.count > 1 }) {
+                            Text("Apple Music gives a play count but not every time. Earlier times for repeated songs are estimates.")
+                                .font(.caption)
+                                .foregroundStyle(CompanionBrand.secondaryText)
+                                .multilineTextAlignment(.center)
                         }
-                    } label: {
-                        Group {
-                            if isSubmitting {
-                                ProgressView().tint(.white)
-                            } else {
-                                Text(submitTitle).fontWeight(.bold)
+                        Button {
+                            isSubmitting = true
+                            Task {
+                                await model.approveHistoricalImports(ids: selectedIDs)
+                                isSubmitting = false
+                                if model.historicalImportItems.isEmpty { dismiss() }
                             }
+                        } label: {
+                            Group {
+                                if isSubmitting {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Text(submitTitle).fontWeight(.bold)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
                         }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
+                        .buttonStyle(.plain)
+                        .background(CompanionBrand.scrobbleRed, in: RoundedRectangle(cornerRadius: CompanionRadius.xs, style: .continuous))
+                        .disabled(selectedIDs.isEmpty || isSubmitting)
+                        .opacity(selectedIDs.isEmpty ? 0.45 : 1)
                     }
-                    .buttonStyle(.plain)
-                    .background(CompanionBrand.scrobbleRed, in: RoundedRectangle(cornerRadius: CompanionRadius.xs, style: .continuous))
-                    .disabled(selectedIDs.isEmpty || isSubmitting)
-                    .opacity(selectedIDs.isEmpty ? 0.45 : 1)
                     .padding(.horizontal, CompanionMetrics.headerHorizontal)
                     .padding(.vertical, CompanionMetrics.headerVertical)
                     .background(.ultraThinMaterial)

@@ -22,6 +22,8 @@ public enum ListenState: String, Codable, Sendable { case listening, review, que
 public enum ReviewReason: String, Codable, Sendable {
     case missingTimestamp, missingDuration, insufficientPlayTime, ambiguousDuplicate, conflictingMetadata, beforeBaseline
     case historicalImport
+    /// Last.fm never answered this submission and its history does not list the play.
+    case unconfirmedSubmission
     /// A reason written by a build newer than this one.
     case unrecognized
 

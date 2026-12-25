@@ -149,140 +149,6 @@ struct LastFMOnboardingView: View {
     }
 }
 
-struct LastFMHomeView: View {
-    let model: CompanionAppModel
-    @State private var searchText = ""
-
-    /// Scrobble history pages in from Last.fm and grows without bound, so the
-    /// list needs a way to find one play without scrolling to it.
-    private var visibleTracks: [CompanionLastFMTrack] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return model.lastFMTracks }
-        return model.lastFMTracks.filter { track in
-            [track.title, track.artist, track.album ?? ""].contains {
-                $0.localizedCaseInsensitiveContains(query)
-            }
-        }
-    }
-
-    private var isSearching: Bool {
-        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    var body: some View {
-        List {
-            Section {
-                CompanionCaptureStatusCard(model: model)
-                    .listRowInsets(EdgeInsets(top: CompanionSpacing.xs, leading: 0, bottom: CompanionSpacing.md, trailing: 0))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
-            if model.musicAuthorization != .authorized {
-                Section {
-                    Button("Enable Apple Music scrobbling", systemImage: "music.note") { Task { await model.requestMusicAccess() } }
-                } footer: {
-                    Text("Music access lets Aura submit newly played songs to Last.fm.")
-                }
-            }
-            Section {
-                if model.isImportingAppleMusicHistory {
-                    HStack(spacing: CompanionSpacing.sm) {
-                        ProgressView()
-                        Text("Reading Apple Music history…")
-                            .foregroundStyle(CompanionBrand.secondaryText)
-                    }
-                } else if !model.historicalImportItems.isEmpty {
-                    NavigationLink {
-                        HistoricalScrobbleSelectionView(model: model)
-                    } label: {
-                        LabeledContent {
-                            Text("\(model.historicalImportItems.count)")
-                                .font(.subheadline.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(CompanionBrand.indigo)
-                        } label: {
-                            Label("Choose past plays to scrobble", systemImage: "checklist")
-                        }
-                    }
-                }
-                Button("Scan Apple Music History Again", systemImage: "arrow.clockwise") {
-                    Task { await model.importAvailableAppleMusicHistory() }
-                }
-                .disabled(model.isImportingAppleMusicHistory)
-                if let count = model.lastAppleMusicImportCount {
-                    Text(count == 0 ? "No new history was found." : "Found \(count) new candidate\(count == 1 ? "" : "s").")
-                        .font(.caption)
-                        .foregroundStyle(CompanionBrand.secondaryText)
-                }
-            } header: {
-                CompanionSectionHeader(title: "Past plays")
-            } footer: {
-                Text("Apple Music exposes a limited recently-played list, not a complete play-by-play archive. Repeated plays may appear only once.")
-            }
-            Section {
-                if model.isLoadingLastFMHistory, model.lastFMTracks.isEmpty {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                        Spacer()
-                    }
-                    .listRowSeparator(.hidden)
-                } else if visibleTracks.isEmpty {
-                    ContentUnavailableView(
-                        isSearching ? "No Matching Scrobbles" : "No scrobbles yet",
-                        systemImage: isSearching ? "magnifyingglass" : "waveform",
-                        description: Text(
-                            isSearching
-                                ? "No loaded scrobbles match “\(searchText)”. Pull to refresh to load more."
-                                : "Your Last.fm history will appear here."
-                        )
-                    )
-                    .listRowSeparator(.hidden)
-                } else {
-                    ForEach(visibleTracks) { track in LastFMTrackRow(track: track) }
-                }
-            } header: {
-                CompanionSectionHeader(title: model.lastFMUsername ?? "Last.fm") {
-                    if model.isLoadingLastFMHistory {
-                        ProgressView().controlSize(.small)
-                    } else if isSearching {
-                        Text("\(visibleTracks.count) of \(model.lastFMTracks.count)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(CompanionBrand.secondaryText)
-                    }
-                }
-            } footer: {
-                if let issue = model.captureIssue {
-                    Label(issue, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(CompanionBrand.warning)
-                }
-            }
-            Section {
-                NavigationLink {
-                    CompanionCaptureActivityView(model: model)
-                } label: {
-                    Label("Why plays did or didn’t scrobble", systemImage: "list.bullet.clipboard")
-                }
-            } header: {
-                CompanionSectionHeader(title: "Capture details")
-            }
-        }
-        .companionCanvas()
-        .listStyle(.insetGrouped)
-        .navigationTitle("Scrobbles")
-        .searchable(text: $searchText, prompt: "Search title, artist, or album")
-        .refreshable { await model.refreshLastFMHistory() }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    CompanionSettingsView(model: model)
-                } label: {
-                    Image(systemName: "gear")
-                }
-            }
-        }
-    }
-}
-
 struct CompanionReadinessView: View {
     let model: CompanionAppModel
 
@@ -324,191 +190,6 @@ struct CompanionReadinessView: View {
             .multilineTextAlignment(.center)
         }
         .companionCard(padding: CompanionSpacing.lg)
-    }
-}
-
-struct HistoricalScrobbleSelectionView: View {
-    let model: CompanionAppModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var selectedIDs = Set<String>()
-    @State private var isSubmitting = false
-    @State private var searchText = ""
-    @State private var period: HistoricalImportPeriod = .all
-
-    var body: some View {
-        List {
-            Section {
-                if filteredItems.isEmpty {
-                    ContentUnavailableView(
-                        "No matching plays",
-                        systemImage: "magnifyingglass",
-                        description: Text("Try a different search or a wider date range.")
-                    )
-                    .listRowSeparator(.hidden)
-                }
-                ForEach(filteredItems) { listen in
-                    Button {
-                        toggle(listen.id)
-                    } label: {
-                        HStack(spacing: CompanionSpacing.md) {
-                            Image(systemName: selectedIDs.contains(listen.id) ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selectedIDs.contains(listen.id) ? CompanionBrand.indigo : Color.secondary)
-                                .font(.title3)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: CompanionMetrics.titleDetailSpacing) {
-                                Text(listen.canonicalMetadata.title)
-                                    .font(.headline)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Text(listen.canonicalMetadata.artist)
-                                    .font(.subheadline)
-                                    .foregroundStyle(CompanionBrand.secondaryText)
-                                    .lineLimit(1)
-                                if let album = listen.canonicalMetadata.album, !album.isEmpty {
-                                    Text(album)
-                                        .font(.caption)
-                                        .foregroundStyle(.tertiary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            Spacer(minLength: CompanionSpacing.sm)
-                            if let date = listen.canonicalMetadata.startedAt {
-                                VStack(alignment: .trailing, spacing: CompanionMetrics.titleDetailSpacing) {
-                                    Text(date, format: .dateTime.month(.abbreviated).day())
-                                        .font(.caption.weight(.medium).monospacedDigit())
-                                    Text(date, format: .dateTime.hour().minute())
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .foregroundStyle(CompanionBrand.secondaryText)
-                            }
-                        }
-                        .padding(.vertical, CompanionMetrics.rowVerticalPadding)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(selectionAccessibilityLabel(for: listen))
-                    .accessibilityAddTraits(selectedIDs.contains(listen.id) ? .isSelected : [])
-                }
-            } header: {
-                CompanionSectionHeader(title: "\(filteredItems.count) available") {
-                    if !visibleSelectedIDs.isEmpty {
-                        Text("\(visibleSelectedIDs.count) selected")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(CompanionBrand.indigo)
-                            .textCase(nil)
-                    }
-                }
-            } footer: {
-                Text("Only selected songs are sent to Last.fm. Submitting a historical scrobble cannot be undone from Aura.")
-            }
-        }
-        .listStyle(.insetGrouped)
-        .companionCanvas()
-        .navigationTitle("Choose Past Plays")
-        .searchable(text: $searchText, prompt: "Song or artist")
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Menu(period.title) {
-                    Picker("Date range", selection: $period) {
-                        ForEach(HistoricalImportPeriod.allCases) { value in
-                            Text(value.title).tag(value)
-                        }
-                    }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(allVisibleSelected ? "Deselect All" : "Select All") {
-                    let visibleIDs = Set(filteredItems.map(\.id))
-                    if allVisibleSelected {
-                        selectedIDs.subtract(visibleIDs)
-                    } else {
-                        selectedIDs.formUnion(visibleIDs)
-                    }
-                }
-                .disabled(filteredItems.isEmpty || isSubmitting)
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: CompanionSpacing.xs) {
-                Button {
-                    isSubmitting = true
-                    let submittedIDs = visibleSelectedIDs
-                    Task {
-                        await model.approveHistoricalImports(ids: submittedIDs)
-                        isSubmitting = false
-                        if model.historicalImportItems.isEmpty { dismiss() }
-                        selectedIDs.formIntersection(Set(model.historicalImportItems.map(\.id)))
-                    }
-                } label: {
-                    if isSubmitting {
-                        ProgressView().frame(maxWidth: .infinity)
-                    } else {
-                        Text(visibleSelectedIDs.isEmpty ? "Select Plays to Scrobble" : "Scrobble \(visibleSelectedIDs.count) Selected")
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(visibleSelectedIDs.isEmpty || isSubmitting)
-                Text("Sent with their original play times.")
-                    .font(.caption2)
-                    .foregroundStyle(CompanionBrand.secondaryText)
-            }
-            .companionReadableColumn()
-            .padding(.horizontal, CompanionSpacing.lg)
-            .padding(.vertical, CompanionSpacing.sm)
-            .background(.bar)
-        }
-    }
-
-    private var filteredItems: [CanonicalListen] {
-        let cutoff = period.days.map { Calendar.current.date(byAdding: .day, value: -$0, to: .now) ?? .distantPast }
-        return model.historicalImportItems.filter { listen in
-            let matchesDate = cutoff.map { (listen.canonicalMetadata.startedAt ?? .distantPast) >= $0 } ?? true
-            let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).presenceNormalized
-            let matchesSearch =
-                query.isEmpty
-                || listen.canonicalMetadata.title.presenceNormalized.contains(query)
-                || listen.canonicalMetadata.artist.presenceNormalized.contains(query)
-            return matchesDate && matchesSearch
-        }
-    }
-
-    private var allVisibleSelected: Bool {
-        !filteredItems.isEmpty && filteredItems.allSatisfy { selectedIDs.contains($0.id) }
-    }
-
-    private var visibleSelectedIDs: Set<String> {
-        selectedIDs.intersection(Set(filteredItems.map(\.id)))
-    }
-
-    private func toggle(_ id: String) {
-        if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
-    }
-
-    private func selectionAccessibilityLabel(for listen: CanonicalListen) -> String {
-        "\(selectedIDs.contains(listen.id) ? "Selected" : "Not selected"), \(listen.canonicalMetadata.title) by \(listen.canonicalMetadata.artist)"
-    }
-}
-
-private enum HistoricalImportPeriod: String, CaseIterable, Identifiable {
-    case sevenDays, thirtyDays, all
-
-    var id: Self { self }
-    var title: String {
-        switch self {
-        case .sevenDays: "7 Days"
-        case .thirtyDays: "30 Days"
-        case .all: "All Available"
-        }
-    }
-    var days: Int? {
-        switch self {
-        case .sevenDays: 7
-        case .thirtyDays: 30
-        case .all: nil
-        }
     }
 }
 
@@ -588,67 +269,122 @@ struct CompanionCaptureStatusCard: View {
     }
 }
 
-struct CompanionCaptureActivityView: View {
+/// Everything Aura captured on this iPhone: the current play, plays that need a
+/// decision, and what happened to the rest.
+struct CompanionListeningView: View {
+    let model: CompanionAppModel
+    @State private var isConfirmingDismissAll = false
+
+    var body: some View {
+        // Read once: the model derives these lists on every access.
+        let uncertain = model.uncertainItems
+        let captured = model.capturedPlays.filter { $0.state != .review }
+        return List {
+            Section {
+                CompanionCaptureStatusCard(model: model)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+            if !uncertain.isEmpty {
+                Section {
+                    ForEach(uncertain) { listen in
+                        Menu {
+                            Button("Approve and Scrobble", systemImage: "checkmark") { Task { await model.approve(listen) } }
+                                .disabled(listen.canonicalMetadata.startedAt == nil)
+                            Button("Edit Details", systemImage: "pencil") { model.presentedEditor = listen }
+                            Button("Dismiss", systemImage: "xmark", role: .destructive) { Task { await model.dismiss(listen) } }
+                        } label: {
+                            ListenRow(listen: listen, detail: model.reviewExplanation(listen.reviewReason))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Approve, edit or dismiss this play")
+                    }
+                } header: {
+                    CompanionSectionHeader(title: "Needs review") {
+                        Menu("All") {
+                            Button("Approve All", systemImage: "checkmark") { Task { await model.approveAll() } }
+                            Button("Dismiss All", systemImage: "trash", role: .destructive) { isConfirmingDismissAll = true }
+                        }
+                        .textCase(nil)
+                    }
+                } footer: {
+                    Text("Aura could not verify these plays, so nothing is sent until you choose.")
+                }
+            }
+            Section {
+                if captured.isEmpty {
+                    Text("Songs you play in Apple Music while Aura is running appear here.")
+                        .foregroundStyle(CompanionBrand.secondaryText)
+                }
+                ForEach(captured.prefix(100)) { listen in
+                    if listen.state == .failed || listen.state == .queued {
+                        Menu {
+                            Button("Try Again", systemImage: "arrow.clockwise") { Task { await model.approve(listen) } }
+                            Button("Edit Details", systemImage: "pencil") { model.presentedEditor = listen }
+                        } label: {
+                            ListenRow(listen: listen, detail: listen.failureReason)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        ListenRow(listen: listen)
+                    }
+                }
+            } header: {
+                CompanionSectionHeader(title: "Captured on this iPhone")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .companionCanvas()
+        .navigationTitle("Listening")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Dismiss every play that needs review?", isPresented: $isConfirmingDismissAll, titleVisibility: .visible) {
+            Button("Dismiss All", role: .destructive) { Task { await model.dismissAll() } }
+        } message: {
+            Text("Dismissed plays are not sent to Last.fm.")
+        }
+    }
+}
+
+/// One line on the main screen that says whether plays are being captured, and
+/// opens the detail behind it.
+struct CompanionCaptureStrip: View {
     let model: CompanionAppModel
 
     var body: some View {
-        // Read once: the model derives this list on every access.
-        let activity = model.recentCaptureActivity
-        return List {
-            if activity.isEmpty {
-                ContentUnavailableView(
-                    "No captured plays yet",
-                    systemImage: "waveform.badge.magnifyingglass",
-                    description: Text("Aura will explain captured, queued, private, and uncertain plays here.")
-                )
-            }
-            ForEach(activity) { entry in
-                HStack(alignment: .top, spacing: CompanionSpacing.md) {
-                    Image(systemName: entry.status.symbol)
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(entry.status.tint)
-                        .frame(width: CompanionMetrics.tile, height: CompanionMetrics.tile)
-                        .background(
-                            entry.status.tint.opacity(0.14),
-                            in: RoundedRectangle(cornerRadius: CompanionRadius.tile(CompanionMetrics.tile), style: .continuous)
-                        )
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: CompanionMetrics.titleDetailSpacing) {
-                        Text(entry.headline)
-                            .font(.subheadline.weight(.semibold))
-                        Text(entry.explanation)
+        let presentation = model.captureStatus
+        let reviewCount = model.uncertainItems.count
+        NavigationLink {
+            CompanionListeningView(model: model)
+        } label: {
+            HStack(spacing: CompanionSpacing.sm) {
+                Image(systemName: presentation.status.symbol)
+                    .foregroundStyle(presentation.status.tint)
+                VStack(alignment: .leading, spacing: CompanionMetrics.titleDetailSpacing) {
+                    Text(presentation.headline).font(.subheadline.weight(.semibold))
+                    if let evidence = model.nowPlaying {
+                        Text("\(evidence.originalMetadata.title) by \(evidence.originalMetadata.artist)")
                             .font(.caption)
                             .foregroundStyle(CompanionBrand.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: CompanionSpacing.xs)
-                    if let timestamp = entry.timestamp {
-                        Text(timestamp, style: .relative)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
                     }
                 }
-                .padding(.vertical, CompanionMetrics.rowVerticalPadding)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(entry.accessibilitySummary)
-            }
-            if !model.reviewItems.isEmpty {
-                Section("Needs review") {
-                    ForEach(model.reviewItems) { listen in
-                        ListenRow(listen: listen)
-                            .swipeActions(edge: .leading) {
-                                Button("Approve") { Task { await model.approve(listen) } }.tint(CompanionBrand.success)
-                            }
-                            .swipeActions {
-                                Button("Dismiss", role: .destructive) { Task { await model.dismiss(listen) } }
-                                Button("Edit") { model.presentedEditor = listen }.tint(CompanionBrand.indigo)
-                            }
-                    }
+                Spacer(minLength: CompanionSpacing.xs)
+                if reviewCount > 0 {
+                    CompanionStatusPill(title: "\(reviewCount) to review", symbol: "questionmark.circle.fill", tint: CompanionBrand.warning)
                 }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CompanionBrand.secondaryText)
+                    .accessibilityHidden(true)
             }
+            .padding(.horizontal, CompanionMetrics.headerHorizontal)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
         }
-        .companionCanvas()
-        .navigationTitle("Capture Details")
+        .buttonStyle(.plain)
+        .background(CompanionBrand.surface.opacity(0.55))
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Shows captured plays and anything that needs review")
     }
 }
 
@@ -710,147 +446,10 @@ struct CompanionStatusPill: View {
     }
 }
 
-struct LastFMTrackRow: View {
-    let track: CompanionLastFMTrack
-
-    var body: some View {
-        HStack(spacing: CompanionSpacing.md) {
-            AsyncImage(url: track.artworkURL) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    CompanionBrand.sweep().opacity(0.16)
-                        .overlay { CompanionBrandMark().padding(10) }
-                }
-            }
-            .frame(width: 52, height: 52)
-            .clipShape(RoundedRectangle(cornerRadius: CompanionRadius.sm, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: CompanionRadius.sm, style: .continuous)
-                    .strokeBorder(CompanionBrand.hairline, lineWidth: 1)
-            )
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: CompanionMetrics.titleDetailSpacing) {
-                Text(track.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(track.artist)
-                    .font(.subheadline)
-                    .foregroundStyle(CompanionBrand.secondaryText)
-                    .lineLimit(1)
-                if let album = track.album, !album.isEmpty {
-                    Text(album)
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: CompanionSpacing.xs)
-            if track.isNowPlaying {
-                CompanionStatusPill(title: "Now", symbol: "waveform", tint: CompanionBrand.indigo)
-            } else if let date = track.playedAt {
-                Text(date, style: .relative)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.vertical, CompanionMetrics.rowVerticalPadding)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-struct CaptureHealthCard: View {
-    let model: CompanionAppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CompanionSpacing.sm) {
-            Label("Capture health", systemImage: "checkmark.shield")
-                .font(.subheadline.weight(.semibold))
-            Divider()
-            LabeledContent("Last.fm", value: model.lastFMUsername ?? "Not connected")
-            LabeledContent("iCloud", value: model.cloudStatus)
-            LabeledContent("Queued", value: String(model.history.filter { $0.state == .queued }.count))
-            if model.snapshot.privateMode {
-                CompanionStatusPill(title: "Private Mode is active", symbol: "eye.slash.fill", tint: CompanionBrand.warning)
-            }
-        }
-        .font(.subheadline)
-        .companionCard()
-    }
-}
-
-struct HistoryView: View {
-    let model: CompanionAppModel
-
-    var body: some View {
-        List {
-            if model.history.isEmpty {
-                ContentUnavailableView(
-                    "No listening history", systemImage: "clock", description: Text("Observed and reviewed Apple Music listens appear here.")
-                )
-                .listRowSeparator(.hidden)
-            }
-            ForEach(model.history) { listen in
-                ListenRow(listen: listen)
-                    .swipeActions {
-                        if listen.state == .failed || listen.state == .queued {
-                            Button("Retry", systemImage: "arrow.clockwise") { Task { await model.approve(listen) } }
-                                .tint(CompanionBrand.indigo)
-                        }
-                    }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .companionCanvas()
-        .navigationTitle("Captured Plays")
-    }
-}
-
-struct ReviewView: View {
-    let model: CompanionAppModel
-
-    var body: some View {
-        List {
-            if model.reviewItems.isEmpty {
-                ContentUnavailableView(
-                    "Nothing to review", systemImage: "checkmark.circle",
-                    description: Text("Uncertain captures will wait here instead of being submitted automatically.")
-                )
-                .listRowSeparator(.hidden)
-            }
-            ForEach(model.reviewItems) { listen in
-                ListenRow(listen: listen)
-                    .swipeActions(edge: .leading) {
-                        Button("Approve", systemImage: "checkmark") { Task { await model.approve(listen) } }
-                            .tint(CompanionBrand.success)
-                    }
-                    .swipeActions {
-                        Button("Dismiss", systemImage: "xmark", role: .destructive) { Task { await model.dismiss(listen) } }
-                        Button("Edit", systemImage: "pencil") { model.presentedEditor = listen }
-                            .tint(CompanionBrand.indigo)
-                    }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .companionCanvas()
-        .navigationTitle("Review")
-        .toolbar {
-            if !model.reviewItems.isEmpty {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Approve All") { Task { await model.approveAll() } }
-                    Menu {
-                        Button("Dismiss All", systemImage: "trash", role: .destructive) { Task { await model.dismissAll() } }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                }
-            }
-        }
-    }
-}
-
 struct ListenRow: View {
     let listen: CanonicalListen
+    /// A sentence about this play, such as why it needs review.
+    var detail: String?
 
     var body: some View {
         HStack(spacing: CompanionSpacing.md) {
@@ -868,16 +467,16 @@ struct ListenRow: View {
                     .font(.subheadline)
                     .foregroundStyle(CompanionBrand.secondaryText)
                     .lineLimit(1)
-                if let reason = listen.reviewReason {
-                    Text(reason.rawValue.spaced)
+                if let detail {
+                    Text(detail)
                         .font(.caption)
                         .foregroundStyle(CompanionBrand.warning)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: CompanionSpacing.xs)
             VStack(alignment: .trailing, spacing: CompanionMetrics.titleDetailSpacing) {
-                Text(listen.state.rawValue.spaced)
+                Text(stateTitle)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(color)
                     .padding(.horizontal, CompanionMetrics.capsuleHorizontal)
@@ -892,6 +491,19 @@ struct ListenRow: View {
         }
         .padding(.vertical, CompanionMetrics.rowVerticalPadding)
         .accessibilityElement(children: .combine)
+    }
+
+    private var stateTitle: String {
+        switch listen.state {
+        case .listening: "Listening"
+        case .review: "Review"
+        case .queued: "Waiting"
+        case .submitting: "Sending"
+        case .submitted: "Scrobbled"
+        case .failed: "Not accepted"
+        case .dismissed: "Dismissed"
+        case .privateListen: "Private"
+        }
     }
 
     private var icon: String {
@@ -916,28 +528,47 @@ struct ListenRow: View {
 
 struct CompanionSettingsView: View {
     let model: CompanionAppModel
+    @State private var isConfirmingCredentialRemoval = false
+    @State private var isConfirmingDisconnect = false
 
     var body: some View {
         Form {
             Section {
-                LabeledContent("Permission", value: String(describing: model.musicAuthorization).capitalized)
-                Button("Reconcile Now", systemImage: "arrow.triangle.2.circlepath") { Task { await model.reconcile() } }
+                NavigationLink {
+                    CompanionListeningView(model: model)
+                } label: {
+                    LabeledContent {
+                        if !model.uncertainItems.isEmpty { Text("\(model.uncertainItems.count) to review") }
+                    } label: {
+                        Label("Listening", systemImage: "waveform")
+                    }
+                }
+                LabeledContent("Waiting to send", value: String(model.waitingCount))
+            } header: {
+                CompanionSectionHeader(title: "Captured plays")
+            }
+            Section {
+                LabeledContent("Permission", value: permissionTitle)
+                if model.musicAuthorization == .notDetermined {
+                    Button("Allow Apple Music Access", systemImage: "music.note") { Task { await model.requestMusicAccess() } }
+                }
+                Button("Check Recent Plays Now", systemImage: "arrow.triangle.2.circlepath") { Task { await model.reconcile() } }
             } header: {
                 CompanionSectionHeader(title: "Apple Music")
             } footer: {
-                Text("Reconciling re-checks recent plays and resubmits anything still queued.")
+                Text("Looks for recent plays Aura missed and sends anything still waiting.")
             }
             Section {
                 if let username = model.lastFMUsername {
                     LabeledContent("Account", value: username)
                     Button("Disconnect", systemImage: "person.crop.circle.badge.xmark", role: .destructive) {
-                        Task { await model.disconnectLastFM() }
+                        isConfirmingDisconnect = true
                     }
                 } else {
                     Button("Connect Last.fm", systemImage: "link") { Task { await model.connectLastFM() } }
                 }
                 Button("Replace API Credentials", systemImage: "key", role: .destructive) {
-                    Task { await model.clearLastFMCredentials() }
+                    isConfirmingCredentialRemoval = true
                 }
             } header: {
                 CompanionSectionHeader(title: "Last.fm")
@@ -946,14 +577,16 @@ struct CompanionSettingsView: View {
             }
             Section {
                 Toggle(
-                    "Global Private Mode",
+                    "Private Mode",
                     isOn: Binding(get: { model.snapshot.privateMode }, set: { value in Task { await model.setPrivateMode(value) } })
                 )
                 LabeledContent("iCloud", value: model.cloudStatus)
             } header: {
                 CompanionSectionHeader(title: "Privacy and sync")
             } footer: {
-                Text("Private Mode blocks cloud-coordinated publishing. An offline device receives the policy when sync resumes.")
+                Text(
+                    "While Private Mode is on, nothing you play on this iPhone is sent to Last.fm. Plays heard during Private Mode stay private after you turn it off."
+                )
             }
             Section {
                 Button("Prepare Redacted Export", systemImage: "doc.badge.gearshape") { Task { await model.exportDiagnostics() } }
@@ -963,12 +596,32 @@ struct CompanionSettingsView: View {
             } header: {
                 CompanionSectionHeader(title: "Diagnostics")
             } footer: {
-                Text("The default free-account build runs locally without CloudKit coordination.")
+                Text("The export lists Aura's recent activity. It leaves out your account and API credentials.")
             }
         }
         .companionCanvas()
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Disconnect Last.fm?", isPresented: $isConfirmingDisconnect, titleVisibility: .visible) {
+            Button("Disconnect", role: .destructive) { Task { await model.disconnectLastFM() } }
+        } message: {
+            Text("Aura stops scrobbling from this iPhone. Captured plays stay on it.")
+        }
+        .confirmationDialog("Replace API credentials?", isPresented: $isConfirmingCredentialRemoval, titleVisibility: .visible) {
+            Button("Remove and Disconnect", role: .destructive) { Task { await model.clearLastFMCredentials() } }
+        } message: {
+            Text("This removes the saved API key and disconnects Last.fm. Captured plays stay on this iPhone.")
+        }
+    }
+
+    private var permissionTitle: String {
+        switch model.musicAuthorization {
+        case .authorized: "Allowed"
+        case .denied: "Turned off"
+        case .restricted: "Restricted"
+        case .notDetermined: "Not asked yet"
+        @unknown default: "Unknown"
+        }
     }
 }
 
@@ -979,6 +632,7 @@ struct MetadataEditor: View {
     @State private var title: String
     @State private var artist: String
     @State private var album: String
+    @State private var isShowingSaveError = false
 
     init(model: CompanionAppModel, listen: CanonicalListen) {
         self.model = model
@@ -1003,6 +657,11 @@ struct MetadataEditor: View {
             }
             .companionCanvas()
             .navigationTitle("Correct Metadata")
+            .alert("Could Not Save", isPresented: $isShowingSaveError) {
+                Button("OK") {}
+            } message: {
+                Text("Your changes were not saved. Check the details and try again.")
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1011,7 +670,10 @@ struct MetadataEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         Task {
-                            await model.saveCorrection(id: listen.id, title: title, artist: artist, album: album.isEmpty ? nil : album)
+                            guard await model.saveCorrection(id: listen.id, title: title, artist: artist, album: album.isEmpty ? nil : album) else {
+                                isShowingSaveError = true
+                                return
+                            }
                             dismiss()
                         }
                     }
@@ -1019,12 +681,6 @@ struct MetadataEditor: View {
                 }
             }
         }
-    }
-}
-
-private extension String {
-    var spaced: String {
-        replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression).replacingOccurrences(of: "_", with: " ").capitalized
     }
 }
 

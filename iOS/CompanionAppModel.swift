@@ -36,11 +36,20 @@ final class CompanionAppModel {
     private var lastFM: CompanionLastFMClient?
     private var cloud: CloudSubmissionCoordinator?
     private var pollTask: Task<Void, Never>?
+    private var startTask: Task<Bool, Never>?
     private var lastNowPlayingID: String?
+    private var lastCaptured: (id: String, state: ListenState)?
+    private var lastDrain = Date.distantPast
     /// Holds a play back after Last.fm refuses it. Capture polls about once a
     /// second, which would otherwise resubmit a daily-limit failure immediately.
     private var submissionNotBefore: [String: Date] = [:]
     private var submissionsInFlight: Set<String> = []
+    /// Holds the whole queue after a failure that is not about one play, such as
+    /// a lost connection or a refused account.
+    private var queueNotBefore = Date.distantPast
+    /// Why queued plays are waiting, when that is more than ordinary delay.
+    private(set) var submissionIssue: String?
+    private(set) var needsLastFMReconnection = false
 
     var history: [CanonicalListen] {
         snapshot.listens.filter { $0.state != .dismissed }.sorted {
@@ -51,6 +60,16 @@ final class CompanionAppModel {
     var historicalImportItems: [CanonicalListen] {
         reviewItems.filter { $0.reviewReason == .historicalImport }
     }
+    /// Plays Aura captured but could not judge. Apple Music history candidates
+    /// are chosen on the Scan screen instead.
+    var uncertainItems: [CanonicalListen] {
+        reviewItems.filter { $0.reviewReason != .historicalImport }
+    }
+    /// Plays captured on this iPhone, without unselected history candidates.
+    var capturedPlays: [CanonicalListen] {
+        history.filter { !($0.state == .review && $0.reviewReason == .historicalImport) }
+    }
+    var waitingCount: Int { snapshot.listens.count { $0.state == .queued || $0.state == .submitting } }
     var needsOnboarding: Bool { lastFMUsername == nil || !readinessAcknowledged }
     var isReadyForCapture: Bool { lastFMUsername != nil && musicAuthorization == .authorized }
 
@@ -60,6 +79,14 @@ final class CompanionAppModel {
                 status: .needsAttention,
                 headline: "Connect Last.fm",
                 explanation: "Connect an account before Aura can submit scrobbles.",
+                recoveryAction: .reconnectLastFM
+            )
+        }
+        if needsLastFMReconnection {
+            return CaptureStatusPresentation(
+                status: .needsAttention,
+                headline: "Reconnect Last.fm",
+                explanation: "Last.fm no longer accepts this connection. Plays are kept on this iPhone until you reconnect.",
                 recoveryAction: .reconnectLastFM
             )
         }
@@ -117,7 +144,8 @@ final class CompanionAppModel {
             return CaptureStatusPresentation(
                 status: .queued,
                 headline: "Scrobble queued",
-                explanation: "The play is safe on this iPhone and will be retried automatically.",
+                explanation: submissionIssue.map { "\($0) The play is safe on this iPhone and will be retried automatically." }
+                    ?? "The play is safe on this iPhone and will be retried automatically.",
                 progress: 1,
                 timestamp: evidence.capturedAt,
                 recoveryAction: .retryQueue
@@ -195,40 +223,27 @@ final class CompanionAppModel {
         }
     }
 
-    var recentCaptureActivity: [CaptureStatusPresentation] {
-        history.prefix(5).map { listen in
-            let explanation: String
-            let status: CaptureStatusPresentation.Status
-            switch listen.state {
-            case .submitted: status = .submitted; explanation = "Submitted to Last.fm"
-            case .failed where listen.failureReason != nil:
-                status = .excluded; explanation = listen.failureReason ?? ""
-            case .queued, .submitting, .failed: status = .queued; explanation = "Saved locally for retry"
-            case .review: status = .needsAttention; explanation = reviewExplanation(listen.reviewReason)
-            case .privateListen: status = .privateMode; explanation = "Kept private"
-            case .dismissed: status = .excluded; explanation = "Did not meet eligibility requirements"
-            case .listening: status = .progressing; explanation = "Listening activity detected"
-            }
-            return CaptureStatusPresentation(
-                status: status,
-                headline: listen.canonicalMetadata.title,
-                explanation: explanation,
-                timestamp: listen.submittedAt ?? listen.canonicalMetadata.startedAt
-            )
-        }
+    /// Safe to call from every launch path. A background refresh can run before
+    /// any window exists, so it cannot rely on the window having started Aura.
+    func start() async {
+        let task = startTask ?? Task { await performStart() }
+        startTask = task
+        // Keychain is locked until the first unlock after a restart. Let the
+        // next launch path try again.
+        if await !task.value { startTask = nil }
     }
 
-    func start() async {
+    private func performStart() async -> Bool {
         if ProcessInfo.processInfo.arguments.contains("-AuraVisualDemo") {
             seedVisualDemo()
-            return
+            return true
         }
         let deviceID: UUID
         do {
             deviceID = try await keychain.stableDeviceID()
         } catch {
             show(error)
-            return
+            return false
         }
         let source = AppleMusicEvidenceSource(deviceID: deviceID); self.source = source
         let credentials = await storedLastFMCredentials()
@@ -253,7 +268,7 @@ final class CompanionAppModel {
             try? await store.log("cloud", "Cloud coordination unavailable during startup.")
         }
         await source.beginNotifications { [weak self] in Task { @MainActor in await self?.captureNow() } }
-        guard lastFMUsername != nil else { return }
+        guard lastFMUsername != nil else { return true }
         await refreshLastFMHistory()
         if musicAuthorization == .authorized {
             do { try await establishBaselineAndReconcile() } catch { try? await store.log("reconcile", "Startup reconciliation deferred.") }
@@ -261,6 +276,14 @@ final class CompanionAppModel {
         scheduleBackgroundRefresh()
         await drainQueue()
         startPolling()
+        return true
+    }
+
+    /// Saves listening progress before iOS suspends the app.
+    func prepareForSuspension() async {
+        let task = UIApplication.shared.beginBackgroundTask(withName: "Save listening progress")
+        try? await store.flush()
+        UIApplication.shared.endBackgroundTask(task)
     }
 
     func requestMusicAccess() async {
@@ -269,17 +292,34 @@ final class CompanionAppModel {
     }
 
     func captureNow() async {
-        guard musicAuthorization == .authorized, let source, let evidence = await source.currentEvidence() else { nowPlaying = nil; return }
+        guard musicAuthorization == .authorized, let source, let evidence = await source.currentEvidence() else {
+            if nowPlaying != nil { nowPlaying = nil }
+            return
+        }
+        // Nothing was heard since the last look, for example while paused.
+        if let nowPlaying, nowPlaying.originalMetadata == evidence.originalMetadata, nowPlaying.observedPlayTime == evidence.observedPlayTime,
+            captureIssue == nil
+        {
+            return
+        }
         nowPlaying = evidence
         do {
             let listen = try await store.ingest(evidence)
-            try await store.log("capture", "Observed \(evidence.sourceTrackID ?? "metadata-only") as \(listen.state.rawValue).")
-            if lastNowPlayingID != listen.id { lastNowPlayingID = listen.id; try? await lastFM?.updateNowPlaying(listen.canonicalMetadata) }
+            if lastCaptured.map({ $0 != (listen.id, listen.state) }) ?? true {
+                lastCaptured = (listen.id, listen.state)
+                try await store.log("capture", "Observed \(evidence.sourceTrackID ?? "metadata-only") as \(listen.state.rawValue).")
+                await reload()
+            }
+            if lastNowPlayingID != listen.id, !snapshot.privateMode, !needsLastFMReconnection, lastFMUsername != nil {
+                lastNowPlayingID = listen.id
+                try? await lastFM?.updateNowPlaying(listen.canonicalMetadata)
+            }
             if listen.state == .queued { await submit(listen) }
-            await reload()
-            captureIssue = nil
+            if captureIssue != nil { captureIssue = nil }
         } catch {
-            captureIssue = friendlyDescription(for: error)
+            let issue = friendlyDescription(for: error)
+            guard captureIssue != issue else { return }
+            captureIssue = issue
             try? await store.log("capture", "Passive capture deferred: \(String(describing: type(of: error))).")
         }
     }
@@ -300,28 +340,43 @@ final class CompanionAppModel {
         do {
             try await store.setState(.queued, for: listen.id); await reload();
             if let updated = history.first(where: { $0.id == listen.id }) {
-                await submit(updated, refreshHistory: refreshHistory)
+                await submit(updated, refreshHistory: refreshHistory, isRequested: true)
             }
         } catch { show(error) }
     }
     func dismiss(_ listen: CanonicalListen) async { do { try await store.setState(.dismissed, for: listen.id); await reload() } catch { show(error) } }
-    func approveAll() async { for item in reviewItems where item.canonicalMetadata.startedAt != nil { await approve(item) } }
+    func approveAll() async { for item in uncertainItems where item.canonicalMetadata.startedAt != nil { await approve(item) } }
     func approveHistoricalImports(ids: Set<String>) async {
         for item in historicalImportItems where ids.contains(item.id) {
             await approve(item, refreshHistory: false)
         }
-        await refreshLastFMHistory()
+        await refreshLastFMHistory(latestOnly: true)
     }
-    func dismissAll() async { for item in reviewItems { await dismiss(item) } }
-    func saveCorrection(id: String, title: String, artist: String, album: String?) async {
-        do { try await store.correct(id: id, title: title, artist: artist, album: album); await reload(); presentedEditor = nil } catch { show(error) }
+    func dismissAll() async { for item in uncertainItems { await dismiss(item) } }
+    func saveCorrection(id: String, title: String, artist: String, album: String?) async -> Bool {
+        do {
+            try await store.correct(id: id, title: title, artist: artist, album: album); await reload(); presentedEditor = nil
+            return true
+        } catch { return false }
     }
 
     func setPrivateMode(_ enabled: Bool) async {
         let date = Date()
-        do { try await cloud?.setPrivateMode(enabled, effectiveAt: date); try await store.setPrivateMode(enabled, effectiveAt: date); await reload() } catch {
-            show(error)
-        }
+        do {
+            // Going private must never wait for the network. Leaving Private
+            // Mode does, so the other devices cannot be left more private.
+            if enabled {
+                try await store.setPrivateMode(true, effectiveAt: date)
+                await reload()
+                do { try await cloud?.setPrivateMode(true, effectiveAt: date) } catch {
+                    statusMessage = "Private Mode is on for this iPhone. Aura could not reach iCloud to tell your other devices."
+                }
+            } else {
+                try await cloud?.setPrivateMode(false, effectiveAt: date)
+                try await store.setPrivateMode(false, effectiveAt: date)
+                await reload()
+            }
+        } catch { show(error) }
     }
 
     func connectLastFM() async {
@@ -356,6 +411,7 @@ final class CompanionAppModel {
             try await keychain.set(credentials.sharedSecret, for: .lastFMSharedSecret)
             await lastFM?.updateCredentials(credentials)
             hasLastFMCredentials = true
+            clearSubmissionHold()
             return true
         } catch {
             show(error)
@@ -377,6 +433,7 @@ final class CompanionAppModel {
         do {
             lastFMUsername = try await lastFM?.completeAuthorization()
             hasPendingLastFMAuthorization = false
+            clearSubmissionHold()
             statusMessage = "Connected to Last.fm."
             await refreshLastFMHistory()
             if musicAuthorization == .authorized { try await establishBaselineAndReconcile() }
@@ -385,19 +442,56 @@ final class CompanionAppModel {
             startPolling()
         } catch { show(error) }
     }
-    func refreshLastFMHistory() async {
+    private func clearSubmissionHold() {
+        needsLastFMReconnection = false
+        submissionIssue = nil
+        queueNotBefore = .distantPast
+        submissionNotBefore = [:]
+    }
+    /// `latestOnly` asks for one page instead of ten and keeps the older plays
+    /// already loaded, unless there is a gap between the two.
+    func refreshLastFMHistory(latestOnly: Bool = false) async {
         guard let username = lastFMUsername, let lastFM, !isLoadingLastFMHistory else { return }
         isLoadingLastFMHistory = true
         defer { isLoadingLastFMHistory = false }
         do {
-            lastFMTracks = try await lastFM.recentTracks(username: username)
+            let latest = latestOnly && !lastFMTracks.isEmpty ? try await lastFM.recentTracks(username: username, maxPages: 1) : []
+            if let merged = Self.merge(latest: latest, into: lastFMTracks) {
+                lastFMTracks = merged
+            } else {
+                lastFMTracks = try await lastFM.recentTracks(username: username)
+            }
+            guard lastFMUsername == username else { lastFMTracks = []; return }
+            await settleUnansweredSubmissions()
         } catch {
             if lastFMTracks.isEmpty { show(error) }
         }
     }
+    /// Joins a fresh first page to the plays already loaded. Returns nil when
+    /// the page does not reach them, because plays in between would be missing.
+    static func merge(latest: [CompanionLastFMTrack], into loaded: [CompanionLastFMTrack]) -> [CompanionLastFMTrack]? {
+        guard let oldestLatest = latest.compactMap(\.playedAt).min(),
+            let newestLoaded = loaded.compactMap(\.playedAt).max(), oldestLatest <= newestLoaded
+        else { return nil }
+        return latest + loaded.filter { ($0.playedAt ?? .distantFuture) < oldestLatest }
+    }
+
+    private func settleUnansweredSubmissions() async {
+        for listen in snapshot.listens where listen.state == .submitting && !submissionsInFlight.contains(listen.id) {
+            switch SubmissionReconciliation.outcome(for: listen, tracks: lastFMTracks) {
+            case .submitted(let date): try? await store.setState(.submitted, for: listen.id, submittedAt: date)
+            case .missing: try? await store.requireReview(.unconfirmedSubmission, for: listen.id)
+            case .unknown: continue
+            }
+        }
+        await reload()
+    }
     func disconnectLastFM() async {
         do {
             try await lastFM?.disconnect(); lastFMUsername = nil; hasPendingLastFMAuthorization = false
+            pollTask?.cancel(); pollTask = nil
+            clearSubmissionHold()
+            lastFMTracks = []
             readinessAcknowledged = false
             UserDefaults.standard.set(false, forKey: "companionReadinessAcknowledged")
         } catch { show(error) }
@@ -418,6 +512,7 @@ final class CompanionAppModel {
             let result = try await source.reconcile(since: .init(lastCheckedAt: .distantPast))
             try await store.ingest(result.evidence)
             try await store.setCursor(result.cursor)
+            await source.confirmReconciled()
             await reload()
             await refreshLastFMHistory()
             let remoteDuplicates = historicalImportItems.filter(isLikelyOnLastFM)
@@ -447,7 +542,7 @@ final class CompanionAppModel {
         case .reconnectLastFM:
             await connectLastFM()
         case .retryQueue:
-            await drainQueue()
+            await drainQueue(isRequested: true)
         case .disablePrivateMode:
             await setPrivateMode(false)
         case .recheckNow:
@@ -473,39 +568,60 @@ final class CompanionAppModel {
         await reload(); let cursor = snapshot.cursor ?? .init(lastCheckedAt: snapshot.baseline?.establishedAt ?? .now)
         let result = try await source.reconcile(since: cursor)
         try await store.ingest(result.evidence)
-        try await store.setCursor(result.cursor); try await store.log("reconcile", "Processed \(result.evidence.count) recently played candidates.")
+        try await store.setCursor(result.cursor); await source.confirmReconciled();
+        try await store.log("reconcile", "Processed \(result.evidence.count) recently played candidates.")
         await reload()
         scheduleBackgroundRefresh()
         await drainQueue()
     }
 
-    private func drainQueue() async {
+    /// Sends waiting plays. Only a person's own request reports problems in an
+    /// alert; the rest are explained by the capture status.
+    private func drainQueue(isRequested: Bool = false) async {
+        lastDrain = .now
         await reload()
-        for listen in snapshot.listens.filter({ $0.state == .queued }) { await submit(listen) }
+        if isRequested { queueNotBefore = .distantPast }
+        var hasSubmitted = false
+        for listen in snapshot.listens where listen.state == .queued {
+            if await submit(listen, refreshHistory: false, isRequested: isRequested) { hasSubmitted = true }
+            if queueNotBefore > .now { break }
+        }
+        if hasSubmitted { await refreshLastFMHistory(latestOnly: true) }
     }
 
-    private func submit(_ listen: CanonicalListen, refreshHistory: Bool = true) async {
-        guard !snapshot.privateMode, let cloud, let lastFM else { return }
-        if let notBefore = submissionNotBefore[listen.id], notBefore > .now { return }
+    /// Returns true when Last.fm accepted the play.
+    @discardableResult
+    private func submit(_ listen: CanonicalListen, refreshHistory: Bool = true, isRequested: Bool = false) async -> Bool {
+        guard !snapshot.privateMode, lastFMUsername != nil, let cloud, let lastFM else { return false }
+        if !isRequested {
+            if queueNotBefore > .now || needsLastFMReconnection { return false }
+            if let notBefore = submissionNotBefore[listen.id], notBefore > .now { return false }
+        }
         let id = listen.id
-        guard submissionsInFlight.insert(id).inserted else { return }
+        guard submissionsInFlight.insert(id).inserted else { return false }
         defer { submissionsInFlight.remove(id) }
         // Capture and queue drains can resume with stale values after any await.
         let current = await store.current()
         let matches = current.listens.filter { $0.id == id }
-        guard !current.privateMode, matches.count == 1, let listen = matches.first, listen.state == .queued else { return }
+        guard !current.privateMode, matches.count == 1, let listen = matches.first, listen.state == .queued else { return false }
+        var isAccepted = false
         do {
+            // Set before the request so that a failure of any kind waits.
+            submissionNotBefore[id] = Date().addingTimeInterval(60)
             let lease = try await cloud.acquireLease(for: listen); try await store.setState(.submitting, for: listen.id)
             do {
                 try await lastFM.scrobble(listen.canonicalMetadata, expectedUsername: lease.accountUsername); let date = Date()
                 submissionNotBefore.removeValue(forKey: listen.id)
+                isAccepted = true
+                submissionIssue = nil
+                needsLastFMReconnection = false
                 // Acceptance must never fall through the retry path if saving
                 // the cloud receipt fails. A stale cloud lease remains uncertain.
                 do {
                     try await store.setState(.submitted, for: listen.id, submittedAt: date)
                     try await cloud.complete(lease, result: .accepted(date))
-                } catch { show(error) }
-                if refreshHistory { await refreshLastFMHistory() }
+                } catch { report(error, isRequested: isRequested) }
+                if refreshHistory { await refreshLastFMHistory(latestOnly: true) }
             } catch let rejection as CompanionLastFMError where rejection.isTerminal {
                 // Retrying cannot change the outcome, so the play stops here with
                 // the reason attached instead of cycling through the queue forever.
@@ -516,6 +632,8 @@ final class CompanionAppModel {
             } catch {
                 let delay = (error as? CompanionLastFMError)?.retryDelay ?? 30
                 submissionNotBefore[listen.id] = Date().addingTimeInterval(delay)
+                if Self.holdsWholeQueue(error) { queueNotBefore = Date().addingTimeInterval(delay) }
+                if (error as? CompanionLastFMError)?.needsReconnection == true { needsLastFMReconnection = true }
                 // Only definite refusals and connection-establishment failures
                 // can release the lease; timeouts/lost responses remain uncertain.
                 let safeToRetry = CompanionSubmissionRetryPolicy.isSafeToRetry(error)
@@ -531,13 +649,43 @@ final class CompanionAppModel {
         } catch CloudCoordinationError.alreadySubmitted(let date) {
             submissionNotBefore.removeValue(forKey: listen.id)
             do { try await store.setState(.submitted, for: listen.id, submittedAt: date); await reload() } catch { show(error) }
-        } catch { try? await store.log("submission", "Deferred \(listen.id): \(String(describing: type(of: error)))."); show(error) }
+        } catch {
+            try? await store.log("submission", "Deferred \(listen.id): \(String(describing: type(of: error))).")
+            await reload()
+            report(error, isRequested: isRequested)
+        }
+        return isAccepted
+    }
+
+    /// Problems with the connection, the account or Last.fm itself affect every
+    /// waiting play, so trying the next one straight away would only repeat them.
+    static func holdsWholeQueue(_ error: any Error) -> Bool {
+        if error is URLError { return true }
+        return switch error as? CompanionLastFMError {
+        case .retryLater, .account, .accountChanged, .configuration, .invalidResponse: true
+        default: false
+        }
+    }
+
+    private func report(_ error: any Error, isRequested: Bool) {
+        if isRequested {
+            show(error)
+        } else if (error as? CompanionLastFMError)?.isTerminal != true {
+            submissionIssue = friendlyDescription(for: error)
+        }
     }
 
     private func startPolling() {
         pollTask?.cancel();
         pollTask = Task { [weak self] in
-            while !Task.isCancelled { await self?.captureNow(); try? await Task.sleep(for: .seconds(1)) }
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.captureNow()
+                if self.waitingCount > 0, Date.now.timeIntervalSince(self.lastDrain) > 30 { await self.drainQueue() }
+                // The player announces song and play state changes, so a slower
+                // check is enough when there is nothing to time.
+                try? await Task.sleep(for: .seconds(self.nowPlaying == nil ? 5 : 1))
+            }
         }
     }
     private func storedLastFMCredentials() async -> CompanionLastFMCredentials {
@@ -562,7 +710,7 @@ final class CompanionAppModel {
             ("Unholy", "Sam Smith & Kim Petras", "Gloria", -47 * 60),
             ("ALIEN SUPERSTAR", "Beyoncé", "RENAISSANCE", -2 * 60 * 60),
         ]
-        lastFMUsername = "CoolColby23"
+        lastFMUsername = "listener"
         readinessAcknowledged = true
         musicAuthorization = .authorized
         cloudStatus = "Local only"
@@ -633,7 +781,7 @@ final class CompanionAppModel {
         return description
     }
 
-    private func reviewExplanation(_ reason: ReviewReason?) -> String {
+    func reviewExplanation(_ reason: ReviewReason?) -> String {
         switch reason {
         case .missingTimestamp: "A reliable play time was unavailable."
         case .missingDuration: "The track duration was unavailable."
@@ -642,6 +790,7 @@ final class CompanionAppModel {
         case .conflictingMetadata: "Music reported conflicting track details."
         case .beforeBaseline: "The play began before capture was established."
         case .historicalImport: "Apple Music reports this as recently played. Select it to scrobble it."
+        case .unconfirmedSubmission: "Last.fm did not confirm this play and does not list it. Approve it to send it again."
         case .unrecognized: "This play was flagged by a newer version of Aura."
         case .none: "Aura needs confirmation before submitting this play."
         }
