@@ -250,19 +250,15 @@ private struct SettingsPane: View {
 
 private struct SettingsHeader: View {
     let category: SettingsCategory
-    @Environment(\.appTheme) private var theme
 
     var body: some View {
-        HStack(spacing: BrandMetrics.cardContentSpacing) {
-            SymbolTile(symbol: category.symbol, tint: theme.primaryColor, size: 44, filled: true)
-            VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
-                Text(category.rawValue)
-                    .font(BrandTypography.pageTitle)
-                    .foregroundStyle(.primary)
-                Text(category.detail)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
+        VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
+            Text(category.rawValue)
+                .font(BrandTypography.pageTitle)
+                .foregroundStyle(.primary)
+            Text(category.detail)
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
         // Footers sit 8 points outside the section headers' text edge.
         .padding(.leading, 8)

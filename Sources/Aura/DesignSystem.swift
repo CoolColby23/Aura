@@ -112,7 +112,6 @@ extension AuraSection where Accessory == EmptyView {
 /// Rows stacked on one surface, separated by inset dividers the caller places
 /// with `RowDivider`.
 struct RowGroup<Content: View>: View {
-    var style: AuraSurfaceStyle = .plain
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -122,7 +121,7 @@ struct RowGroup<Content: View>: View {
         .padding(.horizontal, BrandMetrics.cardPadding)
         .padding(.vertical, BrandSpacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .auraSurface(style)
+        .auraSurface()
     }
 }
 
@@ -175,23 +174,17 @@ struct StatusPill: View {
     }
 }
 
-/// The small tinted square that fronts a row or card. Rounded to a fixed ratio
-/// of its edge so every size reads as the same shape.
+/// The symbol that fronts a row, in a fixed square so text beside it lines up.
 struct SymbolTile: View {
     let symbol: String
     let tint: Color
     var size: CGFloat = BrandMetrics.tileMedium
-    var filled = false
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: size * 0.42, weight: .semibold))
-            .foregroundStyle(filled ? Color.white : tint)
+            .font(.system(size: size * 0.5, weight: .medium))
+            .foregroundStyle(tint)
             .frame(width: size, height: size)
-            .background(
-                filled ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(tint.opacity(0.13)),
-                in: .rect(cornerRadius: BrandRadius.tile(size), style: .continuous)
-            )
             .accessibilityHidden(true)
     }
 }
@@ -337,28 +330,29 @@ struct AuraProgressBar: View {
     }
 }
 
-/// The aura around the playing artwork: the halo's sweep, blurred into light
-/// behind the cover. It turns with the halo while something plays, dims when
-/// paused, and freezes rather than disappearing under Reduce Motion.
-struct ArtworkAura<Content: View>: View {
-    let cornerRadius: CGFloat
-    let isPlaying: Bool
-    @ViewBuilder var content: Content
+/// Gives a page the colors of a cover: its light behind the content and its
+/// accent on the controls. Without a cover, or when the person prefers their own
+/// theme, the page keeps the theme it had.
+struct CoverLitPage: ViewModifier {
+    let cover: NSImage?
+    @State private var palette: CoverPalette?
+    @Environment(AppModel.self) private var model
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
+    func body(content: Content) -> some View {
+        let shown = model.preferences.matchesCoverColors ? cover : nil
+        let page = shown == nil ? theme : palette?.theme(for: colorScheme) ?? theme
         content
             .background {
-                BrandSweep(isPlaying: isPlaying) { angle in
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(theme.haloShading(angle: angle))
-                        .scaleEffect(1.04)
-                        .blur(radius: 34)
-                        .opacity(isPlaying ? (colorScheme == .dark ? 0.62 : 0.48) : 0.18)
-                }
-                .animation(.easeInOut(duration: 0.6), value: isPlaying)
-                .accessibilityHidden(true)
+                CoverBackdrop(image: shown)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: palette)
+            }
+            .environment(\.appTheme, page)
+            .tint(page.primaryColor)
+            .task(id: shown.map(ObjectIdentifier.init)) {
+                palette = shown?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap(CoverPalette.init(cover:))
             }
     }
 }

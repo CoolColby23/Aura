@@ -23,7 +23,7 @@ struct QueueCorrectionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: BrandMetrics.cardContentSpacing) {
-                SymbolTile(symbol: "pencil", tint: theme.primaryColor, size: 40, filled: true)
+                SymbolTile(symbol: "pencil", tint: theme.primaryColor, size: 40)
                 VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
                     Text("Correct and Retry")
                         .font(BrandTypography.cardTitle)

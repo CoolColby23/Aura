@@ -107,9 +107,9 @@ describing the same component.
 
 Content never uses Liquid Glass; glass belongs to the controls that float above it.
 
-- `surface-plain`: the canvas color one step lighter, a hairline edge, no glow — rows, charts, settings
-- `surface-raised`: plain plus `elevation-low` — the one surface on a page meant to draw the eye
-- `surface-inset`: theme primary at 4.5% light / 8% dark, no edge — nested blocks, callouts, menu-bar modules
+- `surface`: primary text color at 6%, no edge, no glow — rows, charts, settings, menu-bar rows
+- `cover-light`: Now Playing, History and the menu-bar panel take their canvas and accent
+  from the album cover (`CoverPalette`). Accents keep at least 3:1 against the canvas.
 
 ## Type
 
@@ -124,15 +124,12 @@ technical values.
 - `type-stat`: 30 / semibold / rounded, monospaced digits — headline numbers
 - `type-body`: 15 / regular / rounded
 - `type-caption`: 12 / medium / rounded
-- `type-eyebrow`: 11 / semibold / rounded, all caps, 1.05 tracking
+- `type-label`: 12 / medium, sentence case — the small label above a value
 - `type-mono`: 12 / regular / monospaced
 
 ## Elevation
 
-Elevation is a tinted glow, never a black drop shadow.
-
-- `elevation-low`: Indigo at 10%, radius 12, y-offset 4
-- `elevation-high`: Indigo at 14%, radius 28, y-offset 10
+Only album covers are lifted from the page, with a soft shadow. Surfaces stay flat.
 
 ## Motion
 

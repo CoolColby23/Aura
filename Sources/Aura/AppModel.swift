@@ -1487,6 +1487,8 @@ final class Preferences {
             cloudStore?.set(darkThemeID, forKey: Self.darkThemeKey)
         }
     }
+    /// Pages take their colors from the album cover instead of the theme.
+    var matchesCoverColors: Bool { didSet { defaults.set(matchesCoverColors, forKey: "matchesCoverColors") } }
     var menuBarExpanded: Bool { didSet { defaults.set(menuBarExpanded, forKey: "menuBarExpanded") } }
     var hiddenDashboardSections: Set<DashboardSection> {
         didSet {
@@ -1537,6 +1539,7 @@ final class Preferences {
                 ?? defaults.string(forKey: Self.darkThemeKey)
                 ?? legacyThemeID
         )
+        matchesCoverColors = defaults.object(forKey: "matchesCoverColors") as? Bool ?? true
         menuBarExpanded = defaults.object(forKey: "menuBarExpanded") as? Bool ?? true
         hiddenDashboardSections = Set(
             defaults.stringArray(forKey: "hiddenDashboardSections")?

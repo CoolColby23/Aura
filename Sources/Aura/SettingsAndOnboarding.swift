@@ -317,6 +317,7 @@ struct IntroStep<Controls: View>: View {
     var sweeping = false
     @ViewBuilder var controls: Controls
     @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: BrandSpacing.lg) {
@@ -326,11 +327,9 @@ struct IntroStep<Controls: View>: View {
                         .frame(width: 104, height: 104)
                 } else {
                     Image(systemName: symbol)
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 68, height: 68)
-                        .background(theme.primaryColor.gradient, in: .rect(cornerRadius: BrandRadius.tile(68), style: .continuous))
-                        .shadow(color: theme.primaryColor.opacity(0.3), radius: 16, y: 6)
+                        .font(.system(size: 44, weight: .medium))
+                        .foregroundStyle(theme.readablePrimary(for: colorScheme))
+                        .frame(height: 68)
                 }
             }
             .accessibilityHidden(true)
@@ -381,7 +380,7 @@ private struct SelectableCard: View {
                     .foregroundStyle(isOn ? theme.readablePrimary(for: colorScheme) : Color.secondary.opacity(0.5))
             }
             .padding(BrandMetrics.cardPaddingCompact)
-            .auraSurface(isOn ? .raised : .plain, radius: BrandRadius.sm)
+            .auraSurface(radius: BrandRadius.sm)
             .overlay {
                 RoundedRectangle(cornerRadius: BrandRadius.sm, style: .continuous)
                     .strokeBorder(isOn ? theme.readablePrimary(for: colorScheme).opacity(0.6) : .clear, lineWidth: 1.5)

@@ -162,7 +162,7 @@ enum BrandMetrics {
     static let stageArtworkCompact: CGFloat = 220
 
     /// The artwork thumbnail at the front of a history or queue row.
-    static let rowArtwork: CGFloat = 40
+    static let rowArtwork: CGFloat = 48
 }
 
 enum BrandTypography {
@@ -179,31 +179,9 @@ enum BrandTypography {
     static let statValue = Font.system(size: 30, weight: .semibold, design: .rounded)
     static let body = Font.system(size: 15, weight: .regular, design: .rounded)
     static let caption = Font.system(size: 12, weight: .medium, design: .rounded)
-    /// All-caps label. Applied through `auraEyebrow()`, which adds the 1.05
-    /// tracking the brand guide specifies for capitals.
-    static let eyebrow = Font.system(size: 11, weight: .semibold, design: .rounded)
+    /// The small label above a value, in sentence case.
+    static let label = Font.system(size: 12, weight: .medium)
     static let mono = Font.system(size: 12, weight: .regular, design: .monospaced)
-}
-
-/// Elevation is a tinted glow, never a hard black drop shadow.
-///
-/// Applied by `auraCard` and `auraHeroGlow` in `Compatibility.swift`. The tint is
-/// the active theme's primary rather than a fixed indigo, so custom themes stay
-/// coherent instead of glowing the wrong colour.
-enum BrandElevation {
-    case low, high
-
-    var radius: CGFloat { self == .low ? 12 : 28 }
-    var y: CGFloat { self == .low ? 4 : 10 }
-
-    func color(tint: Color, scheme: ColorScheme) -> Color {
-        switch (self, scheme) {
-        case (.low, .dark): tint.opacity(0.22)
-        case (.low, _): tint.opacity(0.10)
-        case (.high, .dark): tint.opacity(0.30)
-        case (.high, _): tint.opacity(0.14)
-        }
-    }
 }
 
 /// The Aura halo: a soft gradient ring with a small core, drawn natively so it

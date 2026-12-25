@@ -187,7 +187,8 @@ struct SidebarPrivacyBar: View {
                 } label: {
                     Image(systemName: "clock")
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .foregroundStyle(.secondary)
@@ -196,7 +197,7 @@ struct SidebarPrivacyBar: View {
             }
         }
         .padding(BrandSpacing.sm)
-        .auraSurface(.inset, radius: BrandRadius.md)
+        .auraSurface(radius: BrandRadius.md)
         .accessibilityElement(children: .contain)
     }
 

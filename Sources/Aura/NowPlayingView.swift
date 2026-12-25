@@ -11,9 +11,8 @@ struct NowPlayingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appTheme) private var theme
     @Query(Self.newest) private var newestPlays: [ActivityRecord]
-    /// The cover on show and its colors, from the player or from history.
+    /// The last song's cover, once it has loaded.
     @State private var lastCover: NSImage?
-    @State private var palette: CoverPalette?
 
     /// A few, because Demo Mode samples are left out.
     private static var newest: FetchDescriptor<ActivityRecord> {
@@ -27,13 +26,12 @@ struct NowPlayingView: View {
     private var cover: NSImage? { showsLastPlay ? lastCover : model.artworkImage }
 
     var body: some View {
-        let pageTheme = palette?.theme(for: colorScheme) ?? theme
         ScrollView {
             VStack(alignment: .leading, spacing: BrandSpacing.xl) {
                 if model.demoModeEnabled {
                     AuraCallout(
                         symbol: "testtube.2",
-                        tint: pageTheme.readablePrimary(for: colorScheme),
+                        tint: theme.readablePrimary(for: colorScheme),
                         title: "Demo playback",
                         message: "Sample tracks are running through Aura. Discord and Last.fm publishing are paused."
                     ) {
@@ -59,14 +57,7 @@ struct NowPlayingView: View {
             .padding(.bottom, BrandMetrics.screenPadding)
             .frame(maxWidth: .infinity)
         }
-        .background {
-            CoverBackdrop(image: cover)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: palette)
-        }
-        .environment(\.appTheme, pageTheme)
-        .task(id: cover.map(ObjectIdentifier.init)) {
-            palette = cover?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap(CoverPalette.init(cover:))
-        }
+        .modifier(CoverLitPage(cover: cover))
     }
 
     // MARK: Stage

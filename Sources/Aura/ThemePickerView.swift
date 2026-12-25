@@ -32,6 +32,10 @@ struct AppearanceSettingsSections: View {
                 }
             }
             .padding(.vertical, BrandSpacing.xs)
+            Toggle(isOn: $preferences.matchesCoverColors) {
+                Text("Match album covers")
+                Text("Now Playing, History and the menu bar take their colors from the music. The theme below is used everywhere else.")
+            }
         }
         Section {
             Picker("Choose a theme for", selection: Binding(get: { scheme }, set: { editingScheme = $0 })) {
