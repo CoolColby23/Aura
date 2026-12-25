@@ -1127,34 +1127,6 @@ final class AppModel {
         }
     }
 
-    var recentCaptureActivity: [CaptureStatusPresentation] {
-        recentSessions.prefix(3).map { session in
-            switch session.outcome {
-            case .submitted:
-                CaptureStatusPresentation(status: .submitted, headline: session.track.title, explanation: "Submitted to Last.fm", timestamp: session.startedAt)
-            case .queued, .failed:
-                CaptureStatusPresentation(
-                    status: .queued, headline: session.track.title, explanation: "Saved locally for retry", timestamp: session.startedAt,
-                    recoveryAction: .retryQueue)
-            case .played:
-                CaptureStatusPresentation(
-                    status: .excluded, headline: session.track.title,
-                    explanation: session.scrobbleNote.map { "Not scrobbled: \($0.explanation)" } ?? "Played, but not sent to Last.fm",
-                    timestamp: session.startedAt)
-            case .skipped, .interrupted:
-                CaptureStatusPresentation(
-                    status: .excluded, headline: session.track.title, explanation: "Not enough listening time to scrobble", timestamp: session.startedAt)
-            case .listened:
-                CaptureStatusPresentation(
-                    status: .excluded, headline: session.track.title,
-                    explanation: session.scrobbleNote.map { "Not scrobbled: \($0.explanation)" } ?? "Not scrobbled", timestamp: session.startedAt)
-            case .active:
-                CaptureStatusPresentation(
-                    status: .progressing, headline: session.track.title, explanation: "Listening activity detected", timestamp: session.startedAt)
-            }
-        }
-    }
-
     func performCaptureRecovery(_ action: CaptureStatusPresentation.RecoveryAction) {
         switch action {
         case .grantPlaybackPermission:
@@ -1233,6 +1205,11 @@ final class AppModel {
         artworkTask?.cancel()
         let track = snapshot.track
         artworkTask = Task { [weak self] in await self?.updateArtwork(for: track) }
+    }
+
+    /// The full-size cover of a recent play, if Aura still has it on this Mac.
+    func savedCover(for persistentID: String) async -> NSImage? {
+        await artwork.cachedArtwork(for: TrackIdentity(persistentID: persistentID)).flatMap(NSImage.init(data:))
     }
 
     private func setArtworkData(_ data: Data?) {

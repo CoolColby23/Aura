@@ -1,14 +1,6 @@
 import SwiftData
 import SwiftUI
 
-/// Everything the dashboard sidebar can select. Settings categories sit in the
-/// same list as the pages, the way System Settings does it, so there is never a
-/// second sidebar nested inside the first.
-enum SidebarDestination: Hashable {
-    case section(DashboardSection)
-    case settings(SettingsCategory)
-}
-
 struct DashboardView: View {
     @Environment(AppModel.self) private var model
 
@@ -16,7 +8,7 @@ struct DashboardView: View {
         @Bindable var model = model
         NavigationSplitView {
             DashboardSidebar()
-                .navigationSplitViewColumnWidth(min: 214, ideal: 236, max: 300)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 216, max: 280)
         } detail: {
             detail
                 .toolbar(removing: .title)
@@ -69,7 +61,6 @@ private struct DashboardSidebar: View {
     @Environment(AppModel.self) private var model
     @Environment(\.appTheme) private var theme
     @Query(filter: #Predicate<ScrobbleRecord> { $0.stateRaw != "submitted" }) private var pendingRecords: [ScrobbleRecord]
-    @State private var settingsExpanded = true
 
     var body: some View {
         // The header and Private Mode control sit beside the list, not over it, so
@@ -84,31 +75,12 @@ private struct DashboardSidebar: View {
                 .padding(.horizontal, BrandSpacing.sm)
                 .padding(.vertical, BrandSpacing.sm)
         }
-        .onChange(of: model.selectedSection) { _, section in
-            if section == .settings { settingsExpanded = true }
-        }
     }
 
     private var navigationList: some View {
         List(selection: selection) {
-            Section("Listen") {
-                ForEach(visibleSections([.nowPlaying, .history])) { section in
-                    row(for: section)
-                }
-            }
-            if !visibleSections([.queue, .diagnostics]).isEmpty {
-                Section("Manage") {
-                    ForEach(visibleSections([.queue, .diagnostics])) { section in
-                        row(for: section)
-                    }
-                }
-            }
-            Section("Settings", isExpanded: $settingsExpanded) {
-                ForEach(SettingsCategory.allCases) { category in
-                    Label(category.rawValue, systemImage: category.symbol)
-                        .tag(SidebarDestination.settings(category))
-                        .accessibilityIdentifier("settings.category.\(category.id)")
-                }
+            ForEach(visibleSections([.nowPlaying, .history, .queue, .diagnostics, .settings])) { section in
+                row(for: section)
             }
         }
         .listStyle(.sidebar)
@@ -118,7 +90,7 @@ private struct DashboardSidebar: View {
     private func row(for section: DashboardSection) -> some View {
         Label(section.title, systemImage: section.symbol)
             .badge(section == .queue ? pendingRecords.count : 0)
-            .tag(SidebarDestination.section(section))
+            .tag(section)
             .accessibilityIdentifier("dashboard.section.\(section.id.rawValue)")
             .contextMenu {
                 if section.canBeHidden {
@@ -130,20 +102,10 @@ private struct DashboardSidebar: View {
             }
     }
 
-    private var selection: Binding<SidebarDestination?> {
+    private var selection: Binding<DashboardSection?> {
         Binding(
-            get: {
-                model.selectedSection == .settings
-                    ? .settings(model.selectedSettingsCategory)
-                    : .section(model.selectedSection)
-            },
-            set: { destination in
-                switch destination {
-                case .section(let section): model.navigate(to: section)
-                case .settings(let category): model.openSettings(category)
-                case nil: break
-                }
-            }
+            get: { model.selectedSection },
+            set: { if let section = $0 { model.navigate(to: section) } }
         )
     }
 

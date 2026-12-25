@@ -158,15 +158,15 @@ enum BrandMetrics {
     static let rowDividerInset: CGFloat = 60
 
     /// The now-playing artwork on the dashboard stage, wide and narrow.
-    static let stageArtwork: CGFloat = 264
-    static let stageArtworkCompact: CGFloat = 200
+    static let stageArtwork: CGFloat = 340
+    static let stageArtworkCompact: CGFloat = 220
 
     /// The artwork thumbnail at the front of a history or queue row.
     static let rowArtwork: CGFloat = 40
 }
 
 enum BrandTypography {
-    static let heroTitle = Font.system(size: 40, weight: .bold, design: .rounded)
+    static let heroTitle = Font.system(size: 46, weight: .bold, design: .rounded)
     /// The large title that opens every dashboard page. The window toolbar no
     /// longer repeats it, so this is the one place a page names itself.
     static let pageTitle = Font.system(size: 30, weight: .bold, design: .rounded)

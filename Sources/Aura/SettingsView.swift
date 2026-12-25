@@ -34,13 +34,58 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     }
 }
 
-/// Settings inside the dashboard. The category comes from the main sidebar.
+/// Settings inside the dashboard, with its categories across the top.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         SettingsPane(category: model.selectedSettingsCategory, showsHeader: true)
             .id(model.selectedSettingsCategory)
+            .safeAreaInset(edge: .top, spacing: 0) { SettingsTabs() }
+    }
+}
+
+private struct SettingsTabs: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            tabs(showsSymbols: true)
+            tabs(showsSymbols: false)
+            ScrollView(.horizontal) { tabs(showsSymbols: false) }
+                .scrollIndicators(.never)
+        }
+        .padding(.horizontal, BrandSpacing.md)
+        .padding(.vertical, BrandSpacing.sm)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func tabs(showsSymbols: Bool) -> some View {
+        HStack(spacing: 2) {
+            ForEach(SettingsCategory.allCases) { category in
+                let isSelected = category == model.selectedSettingsCategory
+                Button {
+                    model.openSettings(category)
+                } label: {
+                    HStack(spacing: BrandSpacing.xs) {
+                        if showsSymbols { Image(systemName: category.symbol) }
+                        Text(category.rawValue)
+                    }
+                    .font(.callout.weight(isSelected ? .semibold : .regular))
+                    .fixedSize()
+                    .foregroundStyle(isSelected ? AnyShapeStyle(theme.readablePrimary(for: colorScheme)) : AnyShapeStyle(.secondary))
+                    .padding(.horizontal, BrandSpacing.sm)
+                    .padding(.vertical, 7)
+                    .background(isSelected ? theme.subtleAccent(for: colorScheme) : .clear, in: .capsule)
+                    .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.category.\(category.id)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
     }
 }
 

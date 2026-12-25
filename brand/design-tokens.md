@@ -100,7 +100,7 @@ describing the same component.
 - `row-trailing-column`: 124 — the trailing status-and-timestamp column of a list row
 - `section-spacing`: 32 — between a page's header and each titled section
 - `row-divider-inset`: 60 — where a divider inside a row group starts, under the row's text
-- `stage-artwork`: 264 / 200 compact — the now-playing cover on the dashboard
+- `stage-artwork`: 340 / 220 compact — the now-playing cover on the dashboard
 - `row-artwork`: 40 — the cover thumbnail at the front of a history row
 
 ## Surface
@@ -116,7 +116,7 @@ Content never uses Liquid Glass; glass belongs to the controls that float above 
 SF Pro Rounded for chrome and headlines, SF Pro Text for long-form body, SF Mono for
 technical values.
 
-- `type-hero`: 40 / bold / rounded
+- `type-hero`: 46 / bold / rounded
 - `type-page`: 30 / bold / rounded — the large title that opens each dashboard page
 - `type-title`: 24 / semibold / rounded
 - `type-heading`: 18 / semibold / rounded

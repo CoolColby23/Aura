@@ -306,6 +306,8 @@ extension AppTheme {
                 endPoint: .trailing
             )
         }
+        // A cover's second color can be too dark to see at the start of a bar.
+        if id == CoverPalette.themeID { return LinearGradient(colors: [primaryColor], startPoint: .leading, endPoint: .trailing) }
         return LinearGradient(colors: [secondaryColor, primaryColor], startPoint: .leading, endPoint: .trailing)
     }
 }
@@ -361,41 +363,39 @@ struct ArtworkAura<Content: View>: View {
     }
 }
 
-/// Album artwork as ambient light for a whole pane. The cover is blurred far
-/// past recognition and a material sits between it and any text.
-struct AmbientArtworkBackdrop: View {
+/// The playing cover as light for the whole page: blurred past recognition, with
+/// its own colors fading into the canvas so text always sits on something calm.
+struct CoverBackdrop: View {
     let image: NSImage?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appTheme) private var theme
 
     var body: some View {
+        let canvas = theme.canvas(for: colorScheme)
+        let isDark = colorScheme == .dark
         ZStack {
-            theme.canvas(for: colorScheme)
+            canvas
             if let image {
                 Color.clear.overlay {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFill()
-                        .blur(radius: 90)
-                        .saturation(1.3)
-                        .opacity(colorScheme == .dark ? 0.55 : 0.45)
+                        .blur(radius: 110, opaque: true)
+                        .saturation(1.6)
+                        .opacity(isDark ? 0.85 : 0.55)
                 }
                 .clipped()
                 .transition(.opacity)
-            } else {
-                RadialGradient(
-                    colors: [theme.secondaryColor.opacity(0.16), .clear],
-                    center: .topLeading,
-                    startRadius: 0,
-                    endRadius: 700
-                )
             }
-            Rectangle().fill(.regularMaterial).opacity(colorScheme == .dark ? 0.55 : 0.5)
+            // A cover can be mostly gray around the one color people remember.
+            theme.primaryColor.opacity(isDark ? 0.16 : 0.12)
             LinearGradient(
-                colors: [.clear, theme.canvas(for: colorScheme).opacity(0.85)],
-                startPoint: .center,
-                endPoint: .bottom
-            )
+                stops: [
+                    .init(color: canvas.opacity(isDark ? 0.35 : 0.5), location: 0),
+                    .init(color: canvas.opacity(0.6), location: 0.5),
+                    .init(color: canvas.opacity(0.9), location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)

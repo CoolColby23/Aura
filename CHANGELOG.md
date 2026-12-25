@@ -15,6 +15,12 @@
 - When Last.fm limits recent scrobbles to Pro API keys, History explains it and links to your profile, and Aura no longer marks the Last.fm connection as failed.
 - Sidebar rows no longer slide under the Private Mode control in a short window.
 
+### New look
+
+- **Now Playing takes its colors from the album cover.** The cover and title are larger, and sharing with Discord and Last.fm is one line that opens for details.
+- **With nothing playing, Now Playing shows your last song** instead of an empty page, plus today, the last 7 days and a shelf of recent covers.
+- **A shorter sidebar.** Settings is one item, with its pages across the top.
+
 ### New
 
 - **Clear play labels.** History says whether each play was Scrobbled, is Waiting, was Not accepted, or was Not scrobbled, with a short reason. Plays that earlier versions left marked as waiting are corrected.

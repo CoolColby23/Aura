@@ -1,23 +1,39 @@
 import AuraCore
+import SwiftData
 import SwiftUI
 
-/// The dashboard's home. There is no boxed hero: the whole pane takes its light
-/// from the cover, the artwork carries the halo's glow while it plays, and the
-/// page reads top to bottom as the product does — what is playing, then where
-/// it is going.
+/// The dashboard's home. The page takes its colors from the cover: the song is
+/// the largest thing on it, sharing is one quiet line beneath, and recent
+/// listening follows. With nothing playing, the last song keeps its place.
 struct NowPlayingView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appTheme) private var theme
+    @Query(Self.newest) private var newestPlays: [ActivityRecord]
+    /// The cover on show and its colors, from the player or from history.
+    @State private var lastCover: NSImage?
+    @State private var palette: CoverPalette?
+
+    /// A few, because Demo Mode samples are left out.
+    private static var newest: FetchDescriptor<ActivityRecord> {
+        var descriptor = FetchDescriptor<ActivityRecord>(sortBy: [SortDescriptor(\.startedAt, order: .reverse)])
+        descriptor.fetchLimit = 12
+        return descriptor
+    }
+
+    private var lastPlay: ActivityRecord? { newestPlays.withoutDemoPlays(unless: false).first }
+    private var showsLastPlay: Bool { model.snapshot.track == nil && !model.demoModeEnabled && lastPlay != nil }
+    private var cover: NSImage? { showsLastPlay ? lastCover : model.artworkImage }
 
     var body: some View {
+        let pageTheme = palette?.theme(for: colorScheme) ?? theme
         ScrollView {
-            VStack(alignment: .leading, spacing: BrandSpacing.xxl) {
+            VStack(alignment: .leading, spacing: BrandSpacing.xl) {
                 if model.demoModeEnabled {
                     AuraCallout(
                         symbol: "testtube.2",
-                        tint: theme.readablePrimary(for: colorScheme),
+                        tint: pageTheme.readablePrimary(for: colorScheme),
                         title: "Demo playback",
                         message: "Sample tracks are running through Aura. Discord and Last.fm publishing are paused."
                     ) {
@@ -25,13 +41,17 @@ struct NowPlayingView: View {
                             .auraButton()
                     }
                 }
-                if model.snapshot.track == nil {
-                    emptyStage
-                } else {
+                if model.snapshot.track != nil {
                     stage
+                } else if showsLastPlay, let lastPlay {
+                    lastPlayedStage(lastPlay)
+                } else {
+                    emptyStage
                 }
-                NowPlayingPipeline()
-                RecentActivitySection()
+                ConnectionStrip()
+                HomeTotals()
+                    .padding(.top, BrandSpacing.sm)
+                RecentShelf(hidden: showsLastPlay ? lastPlay : nil)
             }
             .frame(maxWidth: DashboardLayout.contentWidth, alignment: .leading)
             .padding(.horizontal, BrandMetrics.screenPadding)
@@ -40,8 +60,12 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity)
         }
         .background {
-            AmbientArtworkBackdrop(image: model.artworkImage)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: currentTrackIdentifier)
+            CoverBackdrop(image: cover)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: palette)
+        }
+        .environment(\.appTheme, pageTheme)
+        .task(id: cover.map(ObjectIdentifier.init)) {
+            palette = cover?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap(CoverPalette.init(cover:))
         }
     }
 
@@ -49,24 +73,7 @@ struct NowPlayingView: View {
 
     private var stage: some View {
         let isPlaying = model.snapshot.state == .playing
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: BrandSpacing.xxl) {
-                stageArtwork(size: BrandMetrics.stageArtwork, isPlaying: isPlaying)
-                trackDetails
-                    .frame(minWidth: 340, maxWidth: 540, alignment: .leading)
-            }
-            VStack(alignment: .leading, spacing: BrandSpacing.lg) {
-                stageArtwork(size: BrandMetrics.stageArtworkCompact, isPlaying: isPlaying)
-                trackDetails
-            }
-        }
-        .padding(.vertical, BrandSpacing.lg)
-        .padding(.horizontal, BrandSpacing.sm)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: currentTrackIdentifier)
-    }
-
-    private func stageArtwork(size: CGFloat, isPlaying: Bool) -> some View {
-        ArtworkAura(cornerRadius: size * ArtworkView.cornerRatio, isPlaying: isPlaying) {
+        return StageLayout { size in
             ArtworkView(
                 image: model.artworkImage,
                 size: size,
@@ -74,76 +81,65 @@ struct NowPlayingView: View {
                 placeholderText: artworkPlaceholder,
                 isPlaying: isPlaying
             )
-        }
-        .id(currentTrackIdentifier)
-        .transition(.opacity.combined(with: .scale(scale: 0.97)))
-    }
-
-    private var trackDetails: some View {
-        VStack(alignment: .leading, spacing: BrandSpacing.md) {
-            HStack(spacing: BrandSpacing.xs) {
-                StatusDot(tint: model.snapshot.state == .playing ? BrandColors.blush : BrandColors.neutral)
-                Text(eyebrow)
-                    .auraEyebrow()
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .combine)
-
-            VStack(alignment: .leading, spacing: BrandSpacing.xs) {
-                Text(model.snapshot.track?.title ?? "")
-                    .font(BrandTypography.heroTitle)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-                Text(model.snapshot.track?.artist ?? "")
-                    .font(.title3.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if let album = model.snapshot.track?.album, !album.isEmpty {
-                    Text(album)
-                        .font(.callout)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+            .id(currentTrackIdentifier)
+            .transition(.opacity)
+        } details: {
+            VStack(alignment: .leading, spacing: BrandSpacing.lg) {
+                TrackHeading(
+                    label: eyebrow,
+                    title: model.snapshot.track?.title ?? "",
+                    artist: model.snapshot.track?.artist ?? "",
+                    album: model.snapshot.track?.album)
+                if let track = model.snapshot.track, track.supportsFiniteProgress {
+                    PlaybackProgress(snapshot: model.snapshot, duration: track.duration)
                 }
-            }
-
-            if let track = model.snapshot.track, track.supportsFiniteProgress {
-                PlaybackProgress(snapshot: model.snapshot, duration: track.duration)
-                    .padding(.top, BrandSpacing.xs)
-            }
-
-            HStack(spacing: BrandSpacing.lg) {
-                if model.canControlPlayback {
-                    transportControls
-                }
-                HStack(spacing: BrandSpacing.sm) {
-                    if let url = model.snapshot.track?.appleMusicURL {
-                        Link(destination: url) {
-                            Label("Open in \(model.snapshot.track?.platform.rawValue ?? "Music")", systemImage: "arrow.up.forward.app")
-                        }
-                        .auraButton()
-                    }
+                HStack(spacing: BrandSpacing.lg) {
+                    if model.canControlPlayback { transportControls }
                     moreMenu
                 }
             }
-            .padding(.top, BrandSpacing.xs)
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: currentTrackIdentifier)
+    }
+
+    private func lastPlayedStage(_ play: ActivityRecord) -> some View {
+        StageLayout { size in
+            StoredCover(play: play, size: size) { lastCover = $0 }
+        } details: {
+            VStack(alignment: .leading, spacing: BrandSpacing.lg) {
+                TrackHeading(
+                    label: "Last played \(play.startedAt.formatted(.relative(presentation: .named)))",
+                    title: play.title, artist: play.artist, album: play.album)
+                if let app = play.platformRaw.flatMap(PlaybackPlatform.init(rawValue:)), let url = app.applicationURL {
+                    Button("Open \(app.rawValue)", systemImage: "arrow.up.forward.app") {
+                        NSWorkspace.shared.openApplication(at: url, configuration: .init())
+                    }
+                    .auraButton(prominent: true)
+                    .controlSize(.large)
+                }
+                Text("Aura is watching for music. The next song shows up here by itself.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
     private var transportControls: some View {
         HStack(spacing: BrandSpacing.md) {
-            TransportButton(title: "Previous", symbol: "backward.fill", diameter: 42) {
+            TransportButton(title: "Previous", symbol: "backward.fill", diameter: 46) {
                 model.performPlaybackControl(.previous)
             }
             TransportButton(
                 title: model.snapshot.state == .playing ? "Pause" : "Play",
                 symbol: model.snapshot.state == .playing ? "pause.fill" : "play.fill",
-                diameter: 56,
+                diameter: 64,
                 prominent: true
             ) {
                 model.performPlaybackControl(.toggle)
             }
             .keyboardShortcut(.space, modifiers: [])
-            TransportButton(title: "Next", symbol: "forward.fill", diameter: 42) {
+            TransportButton(title: "Next", symbol: "forward.fill", diameter: 46) {
                 model.performPlaybackControl(.next)
             }
         }
@@ -161,6 +157,11 @@ struct NowPlayingView: View {
             if let track = model.snapshot.track, !model.demoModeEnabled {
                 DontScrobbleMenu(title: track.title, artist: track.artist, platform: track.platform)
             }
+            if let url = model.snapshot.track?.appleMusicURL {
+                Link(destination: url) {
+                    Label("Open in \(model.snapshot.track?.platform.rawValue ?? "Music")", systemImage: "arrow.up.forward.app")
+                }
+            }
             Button("Discord Settings", systemImage: "bubble.left.and.bubble.right") {
                 model.openSettings(.discord)
             }
@@ -175,7 +176,7 @@ struct NowPlayingView: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(Color.primary.opacity(0.85))
-                .frame(width: 42, height: 42)
+                .frame(width: 46, height: 46)
                 .background(.primary.opacity(0.08), in: .circle)
                 .contentShape(.circle)
         }
@@ -262,52 +263,148 @@ struct NowPlayingView: View {
     }
 }
 
-// MARK: - Pipeline
+/// Cover beside the words when there is room, above them when there is not.
+private struct StageLayout<Cover: View, Details: View>: View {
+    @ViewBuilder let cover: (CGFloat) -> Cover
+    @ViewBuilder let details: Details
 
-/// Player → Discord → Last.fm, in one row. The three stages the product exists
-/// to connect, each with its state in words and a way to fix it in place.
-private struct NowPlayingPipeline: View {
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(size: BrandMetrics.stageArtwork, minimum: 420)
+            row(size: BrandMetrics.stageArtworkCompact, minimum: 300)
+            VStack(alignment: .leading, spacing: BrandSpacing.lg) {
+                lit(BrandMetrics.stageArtworkCompact)
+                details.environment(\.isCompactStage, true)
+            }
+        }
+        .padding(.vertical, BrandSpacing.lg)
+    }
+
+    private func row(size: CGFloat, minimum: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: BrandSpacing.xxl) {
+            lit(size)
+            details.frame(minWidth: minimum, idealWidth: minimum, maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func lit(_ size: CGFloat) -> some View {
+        cover(size).shadow(color: .black.opacity(0.35), radius: 30, y: 16)
+    }
+}
+
+extension EnvironmentValues {
+    /// Whether the cover sits above the words, in a narrow window.
+    @Entry fileprivate var isCompactStage = false
+}
+
+private struct TrackHeading: View {
+    @Environment(\.isCompactStage) private var isCompact
+    let label: String
+    let title: String
+    let artist: String
+    let album: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BrandSpacing.xs) {
+            Text(label)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.secondary)
+            Text(title)
+                .font(isCompact ? BrandTypography.pageTitle : BrandTypography.heroTitle)
+                .lineLimit(3)
+                .minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(artist)
+                .font(.title2.weight(.medium))
+                .lineLimit(1)
+            if let album, !album.isEmpty {
+                Text(album)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+extension PlaybackPlatform {
+    /// The installed app, or `nil` for services that play in a browser.
+    fileprivate var applicationURL: URL? {
+        let bundleID: String? =
+            switch self {
+            case .appleMusic: "com.apple.Music"
+            case .spotify: "com.spotify.client"
+            case .tidal: "com.tidal.desktop"
+            case .youtubeMusic: nil
+            }
+        return bundleID.flatMap(NSWorkspace.shared.urlForApplication(withBundleIdentifier:))
+    }
+}
+
+// MARK: - Connections
+
+/// Player, Discord, and Last.fm on one line. Each opens to explain itself, and a
+/// problem that needs the person appears underneath with its fix.
+private struct ConnectionStrip: View {
     @Environment(AppModel.self) private var model
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        AuraSection(title: "Where it’s going", detail: "From your player to the places you’ve chosen to share.") {
+        VStack(alignment: .leading, spacing: BrandSpacing.sm) {
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 0) {
-                    // `ViewThatFits` compares ideal widths. Without one, a long
-                    // sentence in any stage forces the tall layout.
-                    sourceStage.frame(minWidth: 190, idealWidth: 210, maxWidth: .infinity)
-                    connector
-                    discordStage.frame(minWidth: 190, idealWidth: 210, maxWidth: .infinity)
-                    connector
-                    lastFMStage.frame(minWidth: 190, idealWidth: 210, maxWidth: .infinity)
+                HStack(spacing: 0) {
+                    sourceStage
+                    divider
+                    discordStage
+                    divider
+                    lastFMStage
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                VStack(spacing: BrandMetrics.gridSpacing) {
+                VStack(spacing: 0) {
                     sourceStage
                     discordStage
                     lastFMStage
                 }
             }
+            .background(.primary.opacity(0.06), in: .rect(cornerRadius: BrandRadius.md, style: .continuous))
+            problem
         }
     }
 
-    private var connector: some View {
-        Image(systemName: "chevron.compact.right")
-            .font(.title3.weight(.semibold))
-            .foregroundStyle(.quaternary)
-            .frame(width: 22)
-            .frame(maxHeight: .infinity)
-            .accessibilityHidden(true)
+    private var divider: some View {
+        Rectangle().fill(BrandColors.hairline).frame(width: 1, height: 28)
+    }
+
+    @ViewBuilder
+    private var problem: some View {
+        if model.musicStatus == .awaitingPermission {
+            AuraCallout(
+                symbol: "lock.fill", tint: BrandColors.warning, title: "Aura can’t see what’s playing",
+                message: model.musicStatus.detailLabel ?? "Allow access to your music app to continue."
+            ) {
+                Button("Allow Access") { model.openAutomationSettings() }.auraButton(prominent: true)
+            }
+        } else if case .failed(let message) = model.discordStatus, !model.isPrivate, model.preferences.discordEnabled {
+            AuraCallout(symbol: "exclamationmark.triangle.fill", tint: BrandColors.warning, title: "Discord isn’t connected", message: message) {
+                Button("Try Again") { model.refreshDiscord() }.auraButton()
+            }
+        } else if model.captureStatus.status.needsPersonAction, let action = model.captureStatus.recoveryAction {
+            AuraCallout(
+                symbol: "exclamationmark.triangle.fill", tint: BrandColors.error, title: model.captureStatus.headline,
+                message: model.captureStatus.explanation
+            ) {
+                Button(action.buttonTitle) { model.performCaptureRecovery(action) }.auraButton()
+            }
+        }
     }
 
     private var sourceStage: some View {
         PipelineStage(
             role: "Player",
-            name: model.playbackServiceName,
+            name: model.snapshot.track == nil ? "Player" : model.playbackServiceName,
             symbol: "music.note",
-            statusTitle: model.musicStatus.presentationLabel,
+            statusTitle: isWaiting ? "Waiting for music" : model.musicStatus.presentationLabel,
             statusTint: model.musicStatus.tintColor
         ) {
             Text(model.musicStatus.detailLabel ?? sourceDetail)
@@ -373,7 +470,7 @@ private struct NowPlayingPipeline: View {
             role: "Scrobbling",
             name: "Last.fm",
             symbol: "dot.radiowaves.left.and.right",
-            statusTitle: presentation.status.title,
+            statusTitle: model.preferences.lastFMEnabled ? presentation.status.title : "Off",
             statusTint: tint
         ) {
             VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
@@ -407,6 +504,8 @@ private struct NowPlayingPipeline: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(presentation.accessibilitySummary)
     }
+
+    private var isWaiting: Bool { model.snapshot.track == nil && [.inactive, .connected].contains(model.musicStatus) }
 
     private var sourceDetail: String {
         model.snapshot.track == nil ? "Watching for playback on this Mac" : "Reading playback on this Mac"
@@ -469,6 +568,7 @@ private struct NowPlayingPipeline: View {
     }
 }
 
+/// One part of the strip: a name and a state in words, with the rest a click away.
 private struct PipelineStage<Content: View>: View {
     let role: String
     let name: String
@@ -476,82 +576,45 @@ private struct PipelineStage<Content: View>: View {
     let statusTitle: String
     let statusTint: Color
     @ViewBuilder var content: Content
-    @Environment(\.appTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var isOpen = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            HStack(alignment: .center, spacing: BrandSpacing.sm) {
-                SymbolTile(symbol: symbol, tint: theme.readablePrimary(for: colorScheme), size: BrandMetrics.tileMedium)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(role)
-                        .auraEyebrow()
-                        .foregroundStyle(.tertiary)
-                    Text(name)
-                        .font(.headline)
-                        .lineLimit(1)
+        Button {
+            isOpen.toggle()
+        } label: {
+            HStack(spacing: BrandSpacing.sm) {
+                Image(systemName: symbol)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22)
+                Text(name).fontWeight(.semibold)
+                HStack(spacing: 5) {
+                    StatusDot(tint: statusTint)
+                    Text(statusTitle).foregroundStyle(.secondary)
                 }
-                Spacer(minLength: BrandSpacing.xs)
+                Spacer(minLength: 0)
             }
-            StatusPill(title: statusTitle, tint: statusTint)
-            content
-            Spacer(minLength: 0)
+            .font(.callout)
+            .lineLimit(1)
+            .padding(.horizontal, BrandSpacing.md)
+            .padding(.vertical, BrandMetrics.cardPaddingCompact)
+            .frame(minWidth: 200, maxWidth: .infinity)
+            .contentShape(.rect)
         }
-        .padding(BrandMetrics.cardPadding)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .auraSurface(.plain)
-        .accessibilityElement(children: .contain)
-    }
-}
-
-// MARK: - Recent activity
-
-private struct RecentActivitySection: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.appTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        // Read once: the model derives this list on every access.
-        let activity = model.recentCaptureActivity
-        AuraSection(title: "Recent activity", detail: "Why each recent play was or wasn’t scrobbled.") {
-            RowGroup {
-                if activity.isEmpty {
-                    Text("Finished and interrupted plays will be explained here.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, BrandSpacing.md)
-                } else {
-                    ForEach(Array(activity.enumerated()), id: \.element.id) { index, entry in
-                        if index > 0 { RowDivider(inset: BrandMetrics.tileSmall + BrandSpacing.sm) }
-                        HStack(spacing: BrandSpacing.sm) {
-                            SymbolTile(
-                                symbol: entry.status.symbol,
-                                tint: entry.status.tint(theme, in: colorScheme),
-                                size: BrandMetrics.tileSmall
-                            )
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(entry.headline)
-                                    .font(.callout.weight(.semibold))
-                                    .lineLimit(1)
-                                Text(entry.explanation)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
-                            Spacer(minLength: BrandSpacing.sm)
-                            if let timestamp = entry.timestamp {
-                                Text(timestamp, style: .relative)
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        .padding(.vertical, BrandSpacing.sm)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel(entry.accessibilitySummary)
-                    }
+        .buttonStyle(.plain)
+        .help("\(role): show details")
+        .accessibilityLabel("\(role), \(name)")
+        .accessibilityValue(statusTitle)
+        .popover(isPresented: $isOpen, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
+                HStack {
+                    Text(name).font(.headline)
+                    Spacer()
+                    StatusPill(title: statusTitle, tint: statusTint)
                 }
+                content
             }
+            .padding(BrandMetrics.cardPadding)
+            .frame(width: 300, alignment: .leading)
         }
     }
 }
