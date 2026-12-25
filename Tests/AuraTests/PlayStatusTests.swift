@@ -153,7 +153,7 @@ struct ScrobbleExclusionTests {
     }
 
     @Test func aPlayFollowsTheRulesInForceWhenItEnds() async throws {
-        let name = "aura-tests-\(UUID().uuidString)"
+        let name = temporarySuite("aura-tests-\(UUID().uuidString)")
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -186,7 +186,7 @@ struct ScrobbleExclusionTests {
     }
 
     @Test func aSongFlashingBackToItsStartIsNotASecondPlay() async throws {
-        let name = "aura-tests-\(UUID().uuidString)"
+        let name = temporarySuite("aura-tests-\(UUID().uuidString)")
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let store = try PersistenceStore(inMemory: true)
@@ -220,7 +220,7 @@ struct ScrobbleExclusionTests {
     }
 
     @Test func rulesArePersistedAndCanBeUndone() throws {
-        let name = "aura-tests-\(UUID().uuidString)"
+        let name = temporarySuite("aura-tests-\(UUID().uuidString)")
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)

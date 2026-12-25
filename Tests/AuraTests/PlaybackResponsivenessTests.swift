@@ -7,7 +7,7 @@ import Testing
 @Suite("Playback responsiveness")
 struct PlaybackResponsivenessTests {
     @Test @MainActor func stalledCoverDoesNotDelayNextTrackOrOverwriteItsArtwork() async throws {
-        let defaultsName = "AuraTests.responsiveness.\(UUID())"
+        let defaultsName = temporarySuite("AuraTests.responsiveness.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: defaultsName))
         defer { defaults.removePersistentDomain(forName: defaultsName) }
         let preferences = Preferences(defaults: defaults)

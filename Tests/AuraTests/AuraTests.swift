@@ -1104,7 +1104,7 @@ private final class TestURLProtocol: URLProtocol, @unchecked Sendable {
 @Suite("Preferences and notifications")
 struct PreferencesAndNotificationTests {
     @Test func captureConfidencePrioritizesPrivacyPermissionAndProgress() throws {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -1140,7 +1140,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func enabledIntegrationsStartInHonestIdleStates() throws {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set(true, forKey: "discordEnabled")
@@ -1155,7 +1155,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func preferencesPersistAndRemainObservableState() {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -1201,7 +1201,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func discordProfilesCaptureApplyAndPersist() throws {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -1240,7 +1240,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func providerOrderRepairsDuplicatesAndMissingPlayers() {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set(["spotify", "spotify", "tidal"], forKey: "playbackProviderOrder")
@@ -1251,7 +1251,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func privateModeIntentActionsPreserveNoStaleExpiration() {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -1278,7 +1278,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func timedPrivacyExpiresWithoutAViewRead() async throws {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -2142,7 +2142,7 @@ struct PlaybackCoordinationTests {
 struct BackupAndExtendedInsightsTests {
     @Test func backupRoundTripRestoresDataAndExcludesSecrets() throws {
         let source = try PersistenceStore(inMemory: true)
-        let sourceDefaults = UserDefaults(suiteName: UUID().uuidString)!
+        let sourceDefaults = UserDefaults(suiteName: temporarySuite(UUID().uuidString))!
         let preferences = Preferences(defaults: sourceDefaults)
         preferences.discordActivityName = "Tunes with {artist}"
         preferences.discordPresenceProfiles = [
@@ -2163,7 +2163,7 @@ struct BackupAndExtendedInsightsTests {
 
         let decoded = try BackupService.decode(data)
         let target = try PersistenceStore(inMemory: true)
-        let targetPreferences = Preferences(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let targetPreferences = Preferences(defaults: UserDefaults(suiteName: temporarySuite(UUID().uuidString))!)
         try BackupService.restore(decoded, store: target, preferences: targetPreferences)
         let restored = try #require(target.context.fetch(FetchDescriptor<ActivityRecord>()).first)
         #expect(restored.title == value.track.title)
@@ -2437,7 +2437,7 @@ struct DemoPlaybackTests {
 
     @MainActor
     @Test func launchModeSkipsOnboardingWithoutPersistingCompletion() throws {
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let defaults = UserDefaults(suiteName: temporarySuite(UUID().uuidString))!
         let preferences = Preferences(defaults: defaults)
         let store = try PersistenceStore(inMemory: true)
         let model = AppModel(

@@ -7,7 +7,7 @@ import Testing
 @Suite("Discord customization")
 struct DiscordCustomizationTests {
     @Test @MainActor func pausedSharingDefaultsToPrivateWithoutPersistingAChoice() throws {
-        let name = "AuraTests.paused-default.\(UUID())"
+        let name = temporarySuite("AuraTests.paused-default.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         #expect(defaults.object(forKey: "discordSharePaused") == nil)
@@ -16,7 +16,7 @@ struct DiscordCustomizationTests {
     }
 
     @Test @MainActor func pausedSharingPreservesSavedChoices() throws {
-        let name = "AuraTests.paused-saved.\(UUID())"
+        let name = temporarySuite("AuraTests.paused-saved.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         for value in [true, false] {
@@ -30,7 +30,7 @@ struct DiscordCustomizationTests {
     }
 
     @Test @MainActor func pausedSharingProfilesPreserveExplicitOptIn() throws {
-        let name = "AuraTests.paused-profiles.\(UUID())"
+        let name = temporarySuite("AuraTests.paused-profiles.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -49,7 +49,7 @@ struct DiscordCustomizationTests {
     }
 
     @Test @MainActor func factoryBuildsCountdownImagesHoverTextAndActivityStyle() throws {
-        let defaults = try #require(UserDefaults(suiteName: "AuraTests.discord-customization.\(UUID().uuidString)"))
+        let defaults = try #require(UserDefaults(suiteName: temporarySuite("AuraTests.discord-customization.\(UUID().uuidString)")))
         let preferences = Preferences(defaults: defaults)
         preferences.discordActivityType = .watching
         preferences.discordActivityName = "On {platform}"
@@ -101,7 +101,7 @@ struct DiscordCustomizationTests {
     }
 
     @Test @MainActor func pausedPresenceUsesPausedTemplateAndNeverShowsTimer() throws {
-        let defaults = try #require(UserDefaults(suiteName: "AuraTests.discord-paused.\(UUID().uuidString)"))
+        let defaults = try #require(UserDefaults(suiteName: temporarySuite("AuraTests.discord-paused.\(UUID().uuidString)")))
         let preferences = Preferences(defaults: defaults)
         preferences.discordPausedText = "{state} at {position}"
         preferences.discordTimerStyle = .elapsed
@@ -123,7 +123,7 @@ struct DiscordCustomizationTests {
         #expect(presence.endsAt == nil)
     }
     @Test @MainActor func progressTracksDurationPauseSeekAndResume() throws {
-        let defaults = try #require(UserDefaults(suiteName: "AuraTests.discord-progress.\(UUID())"))
+        let defaults = try #require(UserDefaults(suiteName: temporarySuite("AuraTests.discord-progress.\(UUID())")))
         let preferences = Preferences(defaults: defaults)
         #expect(preferences.discordTimerStyle == .progress)
         #expect(!preferences.discordSharePaused)
@@ -204,7 +204,7 @@ struct DiscordCustomizationTests {
     }
 
     @Test @MainActor func unknownAndStreamDurationsDoNotShowFakeProgress() throws {
-        let defaults = try #require(UserDefaults(suiteName: "AuraTests.discord-stream.\(UUID())"))
+        let defaults = try #require(UserDefaults(suiteName: temporarySuite("AuraTests.discord-stream.\(UUID())")))
         let preferences = Preferences(defaults: defaults)
         for (duration, source) in [(0.0, TrackSource.localFile), (0.0, .radioStream), (180.0, .unsupportedStream), (Double.infinity, .localFile)] {
             let track = TrackMetadata(
@@ -267,7 +267,7 @@ struct PlaybackMonitorReportingTests {
 struct ObservableStatusUpdateTests {
     @Test @MainActor func repeatedStatusDoesNotWriteDuplicateHealth() throws {
         let store = try PersistenceStore(inMemory: true)
-        let preferences = try #require(UserDefaults(suiteName: "AuraTests.status.\(UUID().uuidString)"))
+        let preferences = try #require(UserDefaults(suiteName: temporarySuite("AuraTests.status.\(UUID().uuidString)")))
         let model = AppModel(
             store: store,
             preferences: Preferences(defaults: preferences),
