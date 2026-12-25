@@ -185,6 +185,40 @@ struct ScrobbleExclusionTests {
         #expect(try store.context.fetchCount(FetchDescriptor<ScrobbleRecord>()) == 2)
     }
 
+    @Test func aSongFlashingBackToItsStartIsNotASecondPlay() async throws {
+        let name = "aura-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = try PersistenceStore(inMemory: true)
+        let model = model(Preferences(defaults: defaults), store: store)
+        let start = Date.now.addingTimeInterval(-600)
+        var first = session(startedAt: start)
+        first.accumulatedPlayTime = 198
+        var flash = session(startedAt: start.addingTimeInterval(200), outcome: .skipped)
+        flash.accumulatedPlayTime = 0
+        // Choosing the same song again later and skipping it is still a skip.
+        var later = session(startedAt: start.addingTimeInterval(400), outcome: .skipped)
+        later.accumulatedPlayTime = 2
+        await model.handle([.finalized(first), .finalized(flash), .finalized(later)], finalizedArtworkData: nil)
+        #expect(try store.context.fetchCount(FetchDescriptor<ActivityRecord>()) == 2)
+    }
+
+    @Test func flippingPastAStationSongIsASkip() async {
+        let tracker = PlaybackSessionTracker()
+        let now = Date.now
+        func snapshot(_ title: String, at offset: TimeInterval) -> PlaybackSnapshot {
+            .init(
+                track: track(title, source: .radioStream, platform: .appleMusic), state: .playing, position: 0,
+                observedAt: now.addingTimeInterval(offset), confidence: .high)
+        }
+        _ = await tracker.ingest(snapshot("One", at: 0))
+        let finished = await tracker.ingest(snapshot("Two", at: 3)).compactMap { event -> SessionOutcome? in
+            if case .finalized(let session) = event { return session.outcome }
+            return nil
+        }
+        #expect(finished == [.skipped])
+    }
+
     @Test func rulesArePersistedAndCanBeUndone() throws {
         let name = "aura-tests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))

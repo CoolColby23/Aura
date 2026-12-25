@@ -603,6 +603,14 @@ final class AppModel {
             persistentID: session.track.identity.persistentID
         )
         guard !isDemoSession || demoModeEnabled else { return }
+        // As a song ends, Music can show it back at the start for a moment before
+        // moving on. That is not a second play.
+        if session.accumulatedPlayTime < 5, session.outcome != .played, session.outcome != .queued,
+            let previous = recentSessions.first, previous.id != session.id, previous.track.identity == session.track.identity,
+            abs(session.startedAt.timeIntervalSince(previous.startedAt) - previous.accumulatedPlayTime) < 15
+        {
+            return
+        }
         if let index = recentSessions.firstIndex(where: { $0.id == session.id }) {
             // A resumed play: keep what already happened to it.
             let earlier = recentSessions.remove(at: index)

@@ -123,9 +123,7 @@ struct WeeklyListeningRecap: Equatable {
         let start = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -6, to: now) ?? now)
         let played = records.filter { $0.startedAt >= start && $0.startedAt <= now && $0.countsAsListen }
         listens = played.count
-        let seconds = played.reduce(0.0) {
-            $0 + max(0, $1.listenedTime ?? $1.trackDuration ?? $1.duration ?? 0)
-        }
+        let seconds = played.reduce(0.0) { $0 + $1.secondsHeard }
         minutes = Int((seconds / 60).rounded())
         uniqueArtists = Set(played.map { $0.artist.localizedLowercase }).count
         topArtist = Self.mostFrequent(played.map(\.artist))
@@ -219,7 +217,18 @@ struct ExtendedListeningInsights {
 }
 
 extension ActivityRecord {
-    var countsAsListen: Bool { ["Played", "Listened", "Failed"].contains(outcomeLabel) }
+    /// Time heard, or the song's length for plays stored without it.
+    var secondsHeard: TimeInterval { max(0, listenedTime ?? trackDuration ?? duration ?? 0) }
+
+    /// Earlier versions stored station songs that were flipped past as listened, so
+    /// those need the 30 seconds Last.fm asks for as well.
+    var countsAsListen: Bool {
+        switch storedOutcome.outcome {
+        case .played, .queued, .submitted, .failed: true
+        case .listened: (listenedTime ?? 0) >= 30
+        default: false
+        }
+    }
 }
 
 enum HistoryCSVExporter {

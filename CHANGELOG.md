@@ -23,6 +23,7 @@
 - **Year in review** with top artists, songs and albums, busiest day, longest streak, and a recap to copy.
 - **Last.fm sign-in finishes by itself** after you approve Aura in the browser.
 - **TIDAL works again on macOS 15.4 and later**, where Apple stopped answering Aura's old way of asking. It also survives a missed answer without ending the song.
+- Songs flipped past in Apple Music stations count as skips, not listens, and a finished song no longer leaves an empty second entry.
 - Samples from Demo Mode no longer stay in History after quitting.
 
 ### Removed

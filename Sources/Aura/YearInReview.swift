@@ -28,7 +28,8 @@ struct YearInReview: Equatable {
         let bounds = HistoryRange.year(year).bounds(now: now, calendar: calendar)
         let played = records.filter { bounds.contains($0.startedAt) && $0.countsAsListen }
         listens = played.count
-        minutes = Int((played.reduce(0.0) { $0 + max(0, $1.listenedTime ?? $1.trackDuration ?? $1.duration ?? 0) } / 60).rounded())
+        let seconds = played.reduce(0.0) { $0 + $1.secondsHeard }
+        minutes = Int((seconds / 60).rounded())
         artists = Set(played.map { $0.artist.localizedLowercase }).count
         songs = Set(played.map { "\($0.title)|\($0.artist)".localizedLowercase }).count
         topArtists = ExtendedListeningInsights.rank(played) { ($0.artist, nil) }
