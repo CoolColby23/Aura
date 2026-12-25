@@ -92,6 +92,13 @@ enum AuraSchemaV1: VersionedSchema {
             platformRaw = session.track.platform.rawValue; self.artworkData = artworkData
         }
 
+        init(recovered play: HistoryRecovery.RecoveredPlay) {
+            id = play.id; title = play.title; artist = play.artist; album = play.album
+            startedAt = play.startedAt; outcomeRaw = play.outcomeRaw; persistentID = play.persistentID
+            duration = play.duration; trackDuration = play.trackDuration
+            listenedTime = play.listenedTime; finalizedAt = play.finalizedAt; platformRaw = play.platformRaw
+        }
+
         var outcomeLabel: String {
             switch SessionOutcome(rawValue: outcomeRaw) {
             case .played, .queued, .submitted: "Played"
@@ -206,6 +213,7 @@ final class PersistenceStore {
 
     let container: ModelContainer
     let isInMemory: Bool
+    let storeURL: URL?
     private let queueLimits: QueueLimits
     var context: ModelContext { container.mainContext }
     private(set) var lastError: PersistenceError?
@@ -237,24 +245,42 @@ final class PersistenceStore {
             migrationPlan: AuraMigrationPlan.self,
             configurations: configuration
         )
+        self.storeURL = resolvedStoreURL
         if let resolvedStoreURL { try PersistenceRecovery.markMigrationSuccessful(storeURL: resolvedStoreURL) }
     }
 
     func record(_ session: PlaybackSession, artworkData: Data? = nil) {
-        context.insert(ActivityRecord(session: session, artworkData: artworkData))
-        trim(ActivityRecord.self, limit: IntegrationPolicy.activityRecordLimit, oldestFirst: [SortDescriptor(\.startedAt)])
+        // A play already on file (for example after recovering an interrupted
+        // session) is replaced rather than recorded twice; `id` is unique.
+        context.insert(ActivityRecord(session: session, artworkData: artworkData.flatMap(HistoryArtwork.thumbnail)))
+        // The retention setting is the only thing that may remove plays. Covers
+        // are decoration, so just the newest rows keep one.
+        dropArtworkBeyondLimit()
         removeActivity(olderThanDays: Preferences.shared.historyRetentionDays)
         save()
     }
 
+    private func dropArtworkBeyondLimit() {
+        guard let count = try? context.fetchCount(FetchDescriptor<ActivityRecord>()),
+            count > IntegrationPolicy.historyArtworkRecordLimit
+        else { return }
+        var descriptor = FetchDescriptor<ActivityRecord>(sortBy: [SortDescriptor(\.startedAt, order: .reverse)])
+        descriptor.fetchOffset = IntegrationPolicy.historyArtworkRecordLimit
+        // One play is added at a time, so a short window past the limit is enough.
+        descriptor.fetchLimit = 5
+        guard let rows = try? context.fetch(descriptor) else { return }
+        for row in rows where row.artworkData != nil { row.artworkData = nil }
+    }
+
     func backfillArtwork(for persistentID: String, artworkData: Data) {
         let descriptor = FetchDescriptor<ActivityRecord>(
-            predicate: #Predicate { $0.persistentID == persistentID }
+            predicate: #Predicate { $0.persistentID == persistentID && $0.artworkData == nil },
+            sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
         )
-        guard let records = try? context.fetch(descriptor) else { return }
-        let missingArtwork = records.filter { $0.artworkData == nil }
-        guard !missingArtwork.isEmpty else { return }
-        missingArtwork.forEach { $0.artworkData = artworkData }
+        guard let missingArtwork = try? context.fetch(descriptor), !missingArtwork.isEmpty,
+            let thumbnail = HistoryArtwork.thumbnail(from: artworkData)
+        else { return }
+        missingArtwork.forEach { $0.artworkData = thumbnail }
         save()
     }
 
@@ -287,7 +313,13 @@ final class PersistenceStore {
         let descriptor = FetchDescriptor<ScrobbleRecord>(
             predicate: #Predicate { $0.duplicateKey == key || ($0.duplicateKey == legacyKey && $0.startedAt == startedAt) }
         )
-        guard (try? context.fetchCount(descriptor)) == 0 else { return .duplicate }
+        do {
+            guard try context.fetchCount(descriptor) == 0 else { return .duplicate }
+        } catch {
+            // A failed lookup is not evidence of a duplicate. Say so instead of
+            // silently dropping the play.
+            return rejectQueue("Aura could not read its scrobble queue. \(Redactor.redact(error.localizedDescription))")
+        }
 
         let pendingRaw = QueueState.pending.rawValue
         let retryingRaw = QueueState.retrying.rawValue
@@ -405,10 +437,11 @@ final class PersistenceStore {
 
     func recordHealth(_ integration: IntegrationID, state: IntegrationState, at timestamp: Date = .now) {
         let integrationRaw = integration.rawValue
-        let descriptor = FetchDescriptor<IntegrationHealthEvent>(
+        var descriptor = FetchDescriptor<IntegrationHealthEvent>(
             predicate: #Predicate { $0.integrationRaw == integrationRaw },
             sortBy: [SortDescriptor(\.timestamp, order: .reverse)]
         )
+        descriptor.fetchLimit = 1
         if let latest = try? context.fetch(descriptor).first,
             latest.stateRaw == state.rawValue
         {
@@ -422,10 +455,11 @@ final class PersistenceStore {
     func lastSuccessfulIntegrationDate(_ integration: IntegrationID) -> Date? {
         let integrationRaw = integration.rawValue
         let connected = IntegrationState.connected.rawValue
-        let descriptor = FetchDescriptor<IntegrationHealthEvent>(
+        var descriptor = FetchDescriptor<IntegrationHealthEvent>(
             predicate: #Predicate { $0.integrationRaw == integrationRaw && $0.stateRaw == connected },
             sortBy: [SortDescriptor(\.timestamp, order: .reverse)]
         )
+        descriptor.fetchLimit = 1
         return try? context.fetch(descriptor).first?.timestamp
     }
 
@@ -465,6 +499,11 @@ final class PersistenceStore {
         overflowDescriptor.fetchLimit = count - limit
         guard let overflow = try? context.fetch(overflowDescriptor) else { return }
         overflow.forEach(context.delete)
+    }
+
+    func activityCount(olderThanDays days: Int) -> Int {
+        guard days > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: .now) else { return 0 }
+        return (try? context.fetchCount(FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.startedAt < cutoff }))) ?? 0
     }
 
     private func removeActivity(olderThanDays days: Int) {

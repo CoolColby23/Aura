@@ -96,10 +96,13 @@ enum PersistenceRecovery {
     ) throws {
         let storeURL = try storeURL ?? defaultStoreURL(fileManager: fileManager)
         let backups = try backupDirectories(for: storeURL, fileManager: fileManager)
-        guard let latest = backups.first else { throw PersistenceRecoveryError.noBackup }
+        // Find a usable backup before moving anything, so a missing or empty
+        // backup folder cannot leave the user with no store at all.
+        guard
+            let backedUpStore = backups.map({ $0.appendingPathComponent(storeURL.lastPathComponent) })
+                .first(where: { fileManager.fileExists(atPath: $0.path) })
+        else { throw PersistenceRecoveryError.noBackup }
         try preserveFailedStore(storeURL: storeURL, fileManager: fileManager)
-        let backedUpStore = latest.appendingPathComponent(storeURL.lastPathComponent)
-        guard fileManager.fileExists(atPath: backedUpStore.path) else { throw PersistenceRecoveryError.noBackup }
         try copyStoreBundle(from: backedUpStore, to: storeURL, fileManager: fileManager)
     }
 
@@ -145,19 +148,31 @@ enum PersistenceRecovery {
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
         let destination = root.appendingPathComponent("failed-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
-        for source in storeBundleURLs(storeURL) where fileManager.fileExists(atPath: source.path) {
+        for source in storeBundleURLs(storeURL) + [supportDirectory(storeURL)] where fileManager.fileExists(atPath: source.path) {
             try fileManager.moveItem(at: source, to: destination.appendingPathComponent(source.lastPathComponent))
         }
     }
 
-    private static func copyStoreBundle(from source: URL, to destination: URL, fileManager: FileManager) throws {
-        for (sourceFile, destinationFile) in zip(storeBundleURLs(source), storeBundleURLs(destination)) {
+    static func copyStoreBundle(
+        from source: URL, to destination: URL, fileManager: FileManager, includingArtwork: Bool = true
+    ) throws {
+        // Large artwork lives beside the store in a hidden support folder named
+        // after it. Without that folder a copied database points at missing files.
+        var pairs = Array(zip(storeBundleURLs(source), storeBundleURLs(destination)))
+        if includingArtwork { pairs.append((supportDirectory(source), supportDirectory(destination))) }
+        for (sourceFile, destinationFile) in pairs {
             guard fileManager.fileExists(atPath: sourceFile.path) else { continue }
             let temporary = destinationFile.deletingLastPathComponent().appendingPathComponent(".\(destinationFile.lastPathComponent).\(UUID().uuidString).tmp")
             try fileManager.copyItem(at: sourceFile, to: temporary)
             if fileManager.fileExists(atPath: destinationFile.path) { try fileManager.removeItem(at: destinationFile) }
             try fileManager.moveItem(at: temporary, to: destinationFile)
         }
+    }
+
+    /// Core Data keeps externally stored attributes in `.<store name>_SUPPORT`.
+    static func supportDirectory(_ storeURL: URL) -> URL {
+        let name = storeURL.deletingPathExtension().lastPathComponent
+        return storeURL.deletingLastPathComponent().appendingPathComponent(".\(name)_SUPPORT", isDirectory: true)
     }
 
     private static func storeBundleURLs(_ storeURL: URL) -> [URL] {

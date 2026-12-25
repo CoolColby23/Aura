@@ -31,6 +31,7 @@ final class AppModel {
     var persistenceIssue: String?
     var usingTemporaryStore = false
     var persistenceRecoveryStatus = ""
+    var historyRecovery: HistoryRecoveryState = .idle
     var diagnosticCopyStatus = ""
     var verificationExportStatus = ""
     var onboardingPresented: Bool
@@ -69,6 +70,7 @@ final class AppModel {
     @ObservationIgnored private var sectionObserver: NSObjectProtocol?
     @ObservationIgnored private var privateModeIntentObserver: NSObjectProtocol?
     @ObservationIgnored private var terminationObserver: NSObjectProtocol?
+    @ObservationIgnored private var maintenanceTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
 
     init(
@@ -196,6 +198,20 @@ final class AppModel {
         Task {
             await loadCredentials(); await queue.process()
         }
+        scheduleStorageMaintenance()
+    }
+
+    /// Shrinks covers saved by earlier versions once, well after launch so it
+    /// never competes with startup. A marker beside the store records completion.
+    private func scheduleStorageMaintenance() {
+        guard !store.isInMemory, let storeURL = store.storeURL else { return }
+        let marker = storeURL.deletingLastPathComponent().appendingPathComponent(".history-artwork-compacted")
+        guard !FileManager.default.fileExists(atPath: marker.path) else { return }
+        maintenanceTask = Task { [store] in
+            try? await Task.sleep(for: .seconds(45))
+            guard !Task.isCancelled, await store.compactStoredArtwork() else { return }
+            try? Data().write(to: marker, options: .atomic)
+        }
     }
 
     func shutdown() {
@@ -205,6 +221,7 @@ final class AppModel {
         artworkTask?.cancel()
         queue.stop()
         privacyTask?.cancel()
+        maintenanceTask?.cancel()
         Task {
             if let session = await tracker.shutdown() {
                 await MainActor.run { finalize(session, artworkData: artworkData) }
@@ -516,6 +533,35 @@ final class AppModel {
         return queue.correct(id: id, title: title, artist: artist, album: album)
     }
     func clearListeningHistory() { store.clearActivity() }
+
+    /// How many plays a shorter retention period would delete right away.
+    func playsOlderThan(days: Int) -> Int { store.activityCount(olderThanDays: days) }
+
+    /// Looks for plays that only older copies of the database still hold.
+    /// Nothing is added until the person confirms with `addRecoveredPlays()`.
+    func findOlderPlays() async {
+        guard historyRecovery != .searching, let storeURL = store.storeURL else { return }
+        historyRecovery = .searching
+        let legacy = try? PersistenceRecovery.legacyStoreURL()
+        let found = await Task.detached(priority: .userInitiated) {
+            HistoryRecovery.plays(in: HistoryRecovery.candidateStores(storeURL: storeURL, legacyStoreURL: legacy))
+        }.value
+        do {
+            let missing = try store.missingPlays(from: found, retentionDays: preferences.historyRetentionDays, now: clock.now)
+            historyRecovery = missing.isEmpty ? .nothingFound : .found(missing)
+        } catch { historyRecovery = .failed(Redactor.redact(error.localizedDescription)) }
+    }
+
+    func addRecoveredPlays() {
+        guard case .found(let plays) = historyRecovery else { return }
+        do {
+            // History may have changed since the search, so filter again.
+            let missing = try store.missingPlays(from: plays, retentionDays: preferences.historyRetentionDays, now: clock.now)
+            try store.insertRecovered(missing)
+            historyRecovery = .recovered(missing.count)
+            store.log("history", "Recovered \(missing.count) older plays from local copies")
+        } catch { historyRecovery = .failed(Redactor.redact(error.localizedDescription)) }
+    }
     func applyHistoryRetention() { store.applyHistoryRetention(days: preferences.historyRetentionDays) }
 
     func openSettings(_ category: SettingsCategory) {
@@ -1114,6 +1160,13 @@ final class AppModel {
     private func recordHealth(_ id: IntegrationID, _ status: ServiceStatus) {
         store.recordHealth(id, state: status.integrationState, at: clock.now)
     }
+}
+
+enum HistoryRecoveryState: Equatable {
+    case idle, searching, nothingFound
+    case found([HistoryRecovery.RecoveredPlay])
+    case recovered(Int)
+    case failed(String)
 }
 
 struct CredentialDraft { var discordApplicationID = ""; var lastFMAPIKey = ""; var lastFMSecret = "" }

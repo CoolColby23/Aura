@@ -43,7 +43,8 @@ enum IntegrationPolicy {
     static let artworkDownloadLimit = 12_000_000
     static let artworkMemoryEntries = 12
     static let artworkDiskEntries = 40
-    static let activityRecordLimit = 5_000
+    /// Newest plays that keep a cover. History itself has no count limit.
+    static let historyArtworkRecordLimit = 5_000
     static let diagnosticRecordLimit = 1_000
     static let healthEventLimit = 200
     static let permanentQueueWarning = 400

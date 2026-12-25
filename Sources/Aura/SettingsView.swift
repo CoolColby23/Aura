@@ -587,21 +587,47 @@ private struct DataSettingsSections: View {
     @State private var cloudPassphrase = ""
     @State private var cloudStatus = ""
     @State private var cloudOperationInProgress = false
+    @State private var pendingRetention: PendingRetention?
+
+    private struct PendingRetention {
+        let days: Int
+        let removedPlays: Int
+    }
 
     var body: some View {
-        @Bindable var preferences = preferences
         Section {
-            Picker("Keep history for", selection: $preferences.historyRetentionDays) {
+            Picker("Keep history for", selection: retentionBinding) {
                 Text("30 days").tag(30)
                 Text("90 days").tag(90)
                 Text("1 year").tag(365)
                 Text("Forever").tag(0)
             }
-            .onChange(of: preferences.historyRetentionDays) { _, _ in model.applyHistoryRetention() }
+            .confirmationDialog(
+                "Delete older plays?",
+                isPresented: Binding(get: { pendingRetention != nil }, set: { if !$0 { pendingRetention = nil } }),
+                titleVisibility: .visible,
+                presenting: pendingRetention
+            ) { pending in
+                Button("Delete \(pending.removedPlays.formatted()) \(pending.removedPlays == 1 ? "Play" : "Plays")", role: .destructive) {
+                    preferences.historyRetentionDays = pending.days
+                    model.applyHistoryRetention()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { pending in
+                Text("Plays from more than \(pending.days) days ago will be deleted from this Mac. This can’t be undone. Last.fm is not affected.")
+            }
+            LabeledContent("Older plays") {
+                olderPlaysControl
+            }
+            if let message = olderPlaysMessage {
+                Text(message).font(.callout).foregroundStyle(.secondary)
+            }
         } header: {
             Text("Listening History")
         } footer: {
-            SettingsFootnote("History stays on this Mac and is never uploaded by Aura.")
+            SettingsFootnote(
+                "History stays on this Mac and is never uploaded by Aura. Finding older plays checks automatic backups and the database from when the app was called PresenceFM. Recovered plays are not sent to Last.fm."
+            )
         }
         Section {
             LabeledContent("Back up to a file") {
@@ -642,6 +668,47 @@ private struct DataSettingsSections: View {
             SettingsFootnote(
                 "Backups use authenticated AES-256-GCM encryption. Your passphrase is never stored and cannot be recovered. iCloud Drive requires an entitled Aura build."
             )
+        }
+    }
+
+    /// Shortening the period deletes plays immediately, so ask first when it would.
+    private var retentionBinding: Binding<Int> {
+        Binding(
+            get: { preferences.historyRetentionDays },
+            set: { days in
+                let removed = model.playsOlderThan(days: days)
+                if removed > 0 {
+                    pendingRetention = PendingRetention(days: days, removedPlays: removed)
+                } else {
+                    preferences.historyRetentionDays = days
+                }
+            }
+        )
+    }
+
+    @ViewBuilder private var olderPlaysControl: some View {
+        switch model.historyRecovery {
+        case .searching:
+            ProgressView().controlSize(.small).accessibilityLabel("Looking for older plays")
+        case .found(let plays):
+            Button("Add \(plays.count.formatted()) \(plays.count == 1 ? "Play" : "Plays")") { model.addRecoveredPlays() }
+        default:
+            Button("Find Older Plays") { Task { await model.findOlderPlays() } }
+        }
+    }
+
+    private var olderPlaysMessage: String? {
+        switch model.historyRecovery {
+        case .idle, .searching: nil
+        case .nothingFound: "No older plays are missing from your history."
+        case .found(let plays):
+            if let first = plays.first?.startedAt, let last = plays.last?.startedAt {
+                "Found plays missing from your history, from \(first.formatted(date: .abbreviated, time: .omitted)) to \(last.formatted(date: .abbreviated, time: .omitted))."
+            } else {
+                nil
+            }
+        case .recovered(let count): "Added \(count.formatted()) \(count == 1 ? "play" : "plays") to your history."
+        case .failed(let message): message
         }
     }
 
