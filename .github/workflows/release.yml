@@ -122,7 +122,7 @@ jobs:
               "This is a **pre-release** build for testing. It is not marked as Latest and does not update the production Sparkle appcast." \
               "" \
               "- Requires macOS 15 or later" \
-              "- Ad-hoc signed: first launch may need Control-click → Open" \
+              "- Ad-hoc signed: first launch needs System Settings → Privacy & Security → Open Anyway" \
               "- Report issues on GitHub" \
               > release-body.md
           else
@@ -132,7 +132,7 @@ jobs:
               "Production release. In-app updates use the signed \`appcast.xml\` attached to this release." \
               "" \
               "- Requires macOS 15 or later" \
-              "- Ad-hoc signed: first launch may need Control-click → Open" \
+              "- Ad-hoc signed: first launch needs System Settings → Privacy & Security → Open Anyway" \
               > release-body.md
           fi
 

@@ -107,10 +107,10 @@ Artwork is read from Apple Music and stored only in a bounded temporary cache. M
 1. Download the `.dmg` and `.sha256` files from GitHub Releases.
 2. Verify with `shasum -a 256 -c Aura-*.sha256`.
 3. Open the disk image and drag Aura to Applications.
-4. Open Aura. For an older unsigned release, Control-click Aura and choose **Open**; if macOS still blocks it, approve it under **System Settings → Privacy & Security**.
+4. Open Aura. macOS blocks the first launch. Choose **Done**, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Aura.
 5. Approve Apple Music Automation access when prompted.
 
-Aura releases are ad-hoc signed because the project does not use a paid Apple Developer account. macOS cannot notarize these builds, so the first launch requires the Control-click **Open** flow described above.
+Aura releases are ad-hoc signed because the project does not use a paid Apple Developer account. macOS cannot notarize these builds, so the first launch requires the **Open Anyway** step described above. (The older Control-click shortcut no longer works on macOS 15 and later.)
 
 After installation, Aura checks the official GitHub release feed for updates. Use **Aura → Check for Updates…** at any time, or manage automatic checks and downloads under **Settings → General → Updates**. Update archives are verified with Aura's Sparkle EdDSA signing key before installation.
 

@@ -22,13 +22,15 @@ struct LastFMAppShell: View {
                 NavigationStack {
                     LastFMScrobblesScreen(model: model) { isPresentingScan = true }
                 }
+                .toolbar(.hidden, for: .tabBar)
                 .tag(CompanionMainTab.scrobbles)
                 NavigationStack { LastFMReportsScreen(model: model) }
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(CompanionMainTab.reports)
                 NavigationStack { LastFMChartsScreen(model: model) }
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(CompanionMainTab.charts)
             }
-            .toolbar(.hidden, for: .tabBar)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             LastFMTabBar(selection: $selectedTab)
