@@ -37,7 +37,8 @@ def read(path):
 def signing_certificate(app):
     with tempfile.TemporaryDirectory(prefix='aura-signature-') as directory:
         prefix = str(pathlib.Path(directory) / 'certificate')
-        subprocess.run(['codesign', '-d', '--extract-certificates', prefix, str(app)], check=True, stderr=subprocess.DEVNULL)
+        # The prefix is an optional argument: given separately, codesign reads it as a path to check.
+        subprocess.run(['codesign', '-d', f'--extract-certificates={prefix}', str(app)], check=True, stderr=subprocess.DEVNULL)
         return fingerprint(pathlib.Path(prefix + '0').read_bytes())
 
 if __name__ == '__main__':

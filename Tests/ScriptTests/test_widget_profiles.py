@@ -2,6 +2,7 @@ import datetime
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('profiles', Path(__file__).resolve().parents[2] / 'scripts/verify-widget-profiles.py')
 profiles = importlib.util.module_from_spec(spec)
@@ -21,6 +22,16 @@ class WidgetProfilesTests(unittest.TestCase):
                 profiles.validate({**profile, 'DeveloperCertificates': certificates}, 'fm.aura.Aura.Widget', profiles.fingerprint(b'authorized-public-der'), now)
         with self.assertRaises(ValueError):
             profiles.validate(profile, 'fm.aura.Aura.Widget', profiles.fingerprint(b'authorized-public-der'), now + datetime.timedelta(days=2))
+
+    def test_reads_the_leaf_certificate_codesign_extracts(self):
+        def codesign(arguments, **_):
+            # codesign accepts the prefix only when it is joined to the option.
+            option = next(value for value in arguments if value.startswith('--extract-certificates'))
+            Path(option.partition('=')[2] + '0').write_bytes(b'leaf-der')
+            self.assertEqual(arguments[-1], '/Example.app')
+            self.assertEqual(len(arguments), 4)
+        with mock.patch.object(profiles.subprocess, 'run', side_effect=codesign):
+            self.assertEqual(profiles.signing_certificate('/Example.app'), profiles.fingerprint(b'leaf-der'))
 
 if __name__ == '__main__':
     unittest.main()
