@@ -89,11 +89,17 @@ struct HistoryPreservationTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let none = directory.appendingPathComponent("none.store")
         let legacyURL = directory.appendingPathComponent("PresenceFM/PresenceFM.store")
+        let originalURL = directory.appendingPathComponent("Original/PresenceFM.store")
         let shared = session(2)
         try autoreleasepool {
-            let legacy = try PersistenceStore(storeURL: legacyURL, legacyStoreURL: none)
+            let legacy = try PersistenceStore(storeURL: originalURL, legacyStoreURL: none)
             for value in [session(1), shared] { legacy.context.insert(ActivityRecord(session: value)) }
             legacy.save()
+            // Work from a detached copy: SQLite may still checkpoint the store
+            // this test created after its container is released.
+            try FileManager.default.createDirectory(
+                at: legacyURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try PersistenceRecovery.copyStoreBundle(from: originalURL, to: legacyURL, fileManager: .default)
         }
         let before = try Data(contentsOf: legacyURL)
 

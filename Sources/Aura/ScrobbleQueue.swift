@@ -13,6 +13,17 @@ final class ScrobbleQueue {
     /// Reports the duplicate key of a record Last.fm accepted, so the model can
     /// move the matching recent session to its submitted state.
     var onSubmitted: ((String) -> Void)?
+    /// Whether plays may leave the Mac right now. Private Mode, Demo Mode, and a
+    /// disabled Last.fm connection hold the queue without touching its records.
+    var canSubmit: () -> Bool = { true }
+    /// Reports how the connection itself is doing, separate from any one play.
+    var onConnectionIssue: ((LastFMError) -> Void)?
+
+    /// Set when Last.fm refuses the account rather than a play. Submitting more
+    /// plays cannot help until the person reconnects or asks for a retry.
+    private(set) var isWaitingForAccount = false
+    private var consecutiveConnectionFailures = 0
+    private var connectionPausedUntil = Date.distantPast
 
     init(store: PersistenceStore, client: any ScrobbleSubmitting, clock: any AppClock = SystemAppClock()) {
         self.store = store
@@ -50,13 +61,27 @@ final class ScrobbleQueue {
 
     func stop() { processingTask?.cancel(); processingTask = nil }
 
-    func retry(id: UUID) { if store.retryScrobble(id: id, now: clock.now) { Task { await process() } } }
+    /// Clears connection-level pauses after the person reconnects or retries.
+    func resume() {
+        isWaitingForAccount = false
+        consecutiveConnectionFailures = 0
+        connectionPausedUntil = .distantPast
+    }
+
+    func retry(id: UUID) {
+        guard store.retryScrobble(id: id, now: clock.now) else { return }
+        resume()
+        Task { await process() }
+    }
     func remove(id: UUID) { store.removeScrobble(id: id) }
 
     @discardableResult
     func retryAll() -> Int {
         let count = store.retryAllScrobbles(now: clock.now)
-        if count > 0 { Task { await process() } }
+        if count > 0 {
+            resume()
+            Task { await process() }
+        }
         return count
     }
 
@@ -90,6 +115,7 @@ final class ScrobbleQueue {
         // render its terminal state before bounded cleanup removes it.
         store.deleteSubmittedScrobbles()
         let now = clock.now
+        guard canSubmit(), !isWaitingForAccount, now >= connectionPausedUntil else { return }
         let descriptor = FetchDescriptor<ScrobbleRecord>(
             predicate: #Predicate { ($0.stateRaw == "pending" || $0.stateRaw == "retrying") && $0.nextAttemptAt <= now },
             sortBy: [SortDescriptor(\.startedAt)]
@@ -98,7 +124,7 @@ final class ScrobbleQueue {
         // Re-fetch each row after suspension: users can remove or reschedule
         // later rows while an earlier network request is in flight.
         for id in records.map(\.id) {
-            guard !Task.isCancelled else { break }
+            guard !Task.isCancelled, canSubmit() else { break }
             guard let record = storedRecord(id),
                 (record.state == .pending || record.state == .retrying), record.nextAttemptAt <= clock.now
             else { continue }
@@ -108,36 +134,57 @@ final class ScrobbleQueue {
                 try await client.scrobble(
                     title: record.title, artist: record.artist, album: record.album,
                     duration: record.duration, startedAt: record.startedAt)
+                consecutiveConnectionFailures = 0
                 onSubmitted?(duplicateKey)
                 guard let record = storedRecord(id) else { continue }
                 record.state = .submitted
                 record.lastError = nil
-            } catch let error as LastFMError {
-                guard let record = storedRecord(id) else { continue }
-                record.attempts += 1
-                record.lastError = error.localizedDescription
-                switch error {
-                case .rejected:
-                    record.state = .permanentlyFailed
-                    if record.attempts >= 3 { onStuck?(record.title) }
-                case .api(let code, _) where Self.permanentLastFMCodes.contains(code):
-                    record.state = .permanentlyFailed
-                    if record.attempts >= 3 { onStuck?(record.title) }
-                case .retryLater(_, let minimumDelay):
-                    // A daily limit or future timestamp is expected to clear. Don't
-                    // announce it as stuck while the scheduled wait is still running.
-                    scheduleRetry(record, error: error, now: clock.now, minimumDelay: minimumDelay, notifyIfStuck: false)
-                default:
-                    let rateLimitDelay: TimeInterval = if case .api(let code, _) = error, code == 29 { 60 } else { 0 }
-                    scheduleRetry(record, error: error, now: clock.now, minimumDelay: rateLimitDelay, notifyIfStuck: true)
-                }
             } catch {
-                guard let record = storedRecord(id) else { continue }
-                record.attempts += 1
-                record.lastError = Redactor.redact(error.localizedDescription)
-                scheduleRetry(record, error: error, now: clock.now, minimumDelay: 0, notifyIfStuck: true)
+                let failure = error as? LastFMError ?? .transport(Redactor.redact(error.localizedDescription))
+                let stopsDrain = failure.isAccountIssue || failure.isConnectionIssue
+                if failure.isAccountIssue { isWaitingForAccount = true }
+                if failure.isConnectionIssue {
+                    // Every other play would hit the same wall, each after its own
+                    // timeout. Pause the queue briefly instead of failing them all.
+                    consecutiveConnectionFailures += 1
+                    let pause = min(
+                        IntegrationPolicy.connectionPauseMaximum,
+                        ScrobbleRetryPolicy.shared.nextDelaySeconds(attempt: consecutiveConnectionFailures))
+                    connectionPausedUntil = clock.now.addingTimeInterval(pause)
+                }
+                if stopsDrain { onConnectionIssue?(failure) }
+                guard let record = storedRecord(id) else {
+                    if stopsDrain { break } else { continue }
+                }
+                apply(failure, to: record)
+                store.save()
+                if stopsDrain { break } else { continue }
             }
             store.save()
+        }
+    }
+
+    private func apply(_ failure: LastFMError, to record: ScrobbleRecord) {
+        record.lastError = failure.localizedDescription
+        if failure.isAccountIssue {
+            // The play is fine; the account is not. Leave its attempts alone so it
+            // goes out as soon as Last.fm is connected again.
+            record.state = .pending
+            return
+        }
+        record.attempts += 1
+        switch failure {
+        case .rejected:
+            record.state = .permanentlyFailed
+        case .api(let code, _) where Self.permanentLastFMCodes.contains(code):
+            record.state = .permanentlyFailed
+        case .retryLater(_, let minimumDelay):
+            // A daily limit or future timestamp is expected to clear. Don't
+            // announce it as stuck while the scheduled wait is still running.
+            scheduleRetry(record, minimumDelay: minimumDelay)
+        default:
+            scheduleRetry(record, minimumDelay: 0)
+            if record.attempts >= IntegrationPolicy.stuckScrobbleAttempts { onStuck?(record.title) }
         }
     }
 
@@ -145,22 +192,16 @@ final class ScrobbleQueue {
         try? store.context.fetch(FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.id == id })).first
     }
 
-    /// Last.fm API error codes that describe this account or request and will
-    /// not succeed if the same play is submitted again unchanged.
-    private static let permanentLastFMCodes: Set<Int> = [4, 6, 7, 8, 9, 10, 13, 14, 15, 26]
+    /// Last.fm API error codes that describe the request itself and will not
+    /// succeed if the same play is submitted again unchanged.
+    private static let permanentLastFMCodes: Set<Int> = [6, 7, 13]
 
-    private func scheduleRetry(
-        _ record: ScrobbleRecord, error: any Error, now: Date, minimumDelay: TimeInterval, notifyIfStuck: Bool
-    ) {
+    /// Outages end, so a play keeps its place however long one lasts. Only an
+    /// explicit refusal from Last.fm stops the retries.
+    private func scheduleRetry(_ record: ScrobbleRecord, minimumDelay: TimeInterval) {
         record.state = .pending
         let backoff = ScrobbleRetryPolicy.shared.nextDelaySeconds(attempt: record.attempts)
-        record.nextAttemptAt = now.addingTimeInterval(max(backoff, minimumDelay))
-        guard ScrobbleRetryPolicy.shared.shouldRetry(error: error, attempt: record.attempts) else {
-            record.state = .permanentlyFailed
-            onStuck?(record.title)
-            return
-        }
-        if notifyIfStuck, record.attempts >= 3 { onStuck?(record.title) }
+        record.nextAttemptAt = clock.now.addingTimeInterval(max(backoff, minimumDelay))
     }
 
     func retryDate(attempts: Int, from date: Date) -> Date {

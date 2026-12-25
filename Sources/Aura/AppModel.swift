@@ -143,7 +143,13 @@ final class AppModel {
             }
         }
         queue.onSubmitted = { [weak self] duplicateKey in
-            Task { @MainActor in self?.markSessionSubmitted(duplicateKey: duplicateKey) }
+            self?.markSessionSubmitted(duplicateKey: duplicateKey)
+            if self?.lastFMStatus != .connected { self?.lastFMStatus = .connected }
+        }
+        queue.onConnectionIssue = { [weak self] error in self?.updateLastFMStatus(for: error) }
+        queue.canSubmit = { [weak self] in
+            guard let self else { return false }
+            return self.preferences.lastFMEnabled && self.allowsExternalPublishing
         }
         queue.onCapacity = { [weak self] message in
             Task { @MainActor in
@@ -155,6 +161,7 @@ final class AppModel {
             }
         }
         store.onError = { [weak self] error in self?.persistenceIssue = error.localizedDescription }
+        store.rearmScrobblesAbandonedByAttemptLimit(now: clock.now)
         queue.start()
         monitoringTask = Task {
             await monitor.setEnabledProviders(preferences.enabledPlaybackProviders)
@@ -280,6 +287,7 @@ final class AppModel {
         WidgetSnapshotService.publish(snapshot, isPrivate: false)
         Task {
             await updateDiscord(); await updateOperationalNotifications()
+            await queue.process()
         }
     }
 
@@ -294,6 +302,7 @@ final class AppModel {
             let storedKey = await credentials.value(for: .lastFMAPIKey)
             let storedSecret = await credentials.value(for: .lastFMSecret)
             hasStoredLastFMCredentials = storedKey?.isEmpty == false && storedSecret?.isEmpty == false
+            queue.resume()
             store.log("security", "Credentials updated")
         } catch { store.log("security", error.localizedDescription) }
     }
@@ -308,6 +317,7 @@ final class AppModel {
             lastFMUsername = try await lastFM.completeAuthorization()
             preferences.lastFMEnabled = true
             lastFMStatus = .connected
+            queue.resume()
             queue.start()
             await queue.process()
             await refreshLastFMRemoteHistory()
@@ -585,6 +595,7 @@ final class AppModel {
     func setLastFMEnabled(_ enabled: Bool) {
         preferences.lastFMEnabled = enabled
         lastFMStatus = enabled ? (lastFMUsername.isEmpty ? .authorizationExpired : .connected) : .disabled
+        if enabled { Task { await queue.process() } }
     }
 
     func refreshDiscord() {
@@ -987,15 +998,16 @@ final class AppModel {
     var privateUntil: Date? { isPrivate ? preferences.privateUntil : nil }
 
     private func updateLastFMStatus(for error: Error) {
-        if case LastFMError.unauthenticated = error {
-            lastFMStatus = .authorizationExpired
-        } else if case LastFMError.api(let code, _) = error, code == 9 {
-            lastFMStatus = .authorizationExpired
-        } else if case LastFMError.transport = error {
-            lastFMStatus = .offline
-        } else {
-            lastFMStatus = .failed(error.localizedDescription)
-        }
+        guard preferences.lastFMEnabled || !lastFMUsername.isEmpty || lastFMStatus == .connecting else { return }
+        let next: ServiceStatus =
+            switch error as? LastFMError {
+            case .some(let failure) where failure.needsReauthorization: .authorizationExpired
+            case .transport: .offline
+            // Last.fm asked for a pause. The connection itself is healthy.
+            case .retryLater: lastFMStatus
+            default: .failed(error.localizedDescription)
+            }
+        if lastFMStatus != next { lastFMStatus = next }
     }
 
     private func updateArtwork(for track: TrackMetadata?) async {

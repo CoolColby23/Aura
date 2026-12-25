@@ -17,6 +17,29 @@ enum LastFMError: LocalizedError, Equatable {
     }
 }
 
+extension LastFMError {
+    /// Last.fm refused the account or application, so no play can be accepted
+    /// until the person reconnects.
+    var isAccountIssue: Bool {
+        switch self {
+        case .missingCredentials, .unauthenticated: true
+        case .api(let code, _): [4, 9, 10, 14, 15, 17, 26].contains(code)
+        default: false
+        }
+    }
+
+    /// The person can fix this by authorizing Aura again.
+    var needsReauthorization: Bool {
+        switch self {
+        case .unauthenticated, .missingCredentials: true
+        case .api(let code, _): [4, 9, 14, 15, 17].contains(code)
+        default: false
+        }
+    }
+
+    var isConnectionIssue: Bool { if case .transport = self { true } else { false } }
+}
+
 actor LastFMClient: Scrobbling, ScrobbleSubmitting {
     private let credentialsStore: CredentialStore
     private let session: URLSession
@@ -171,10 +194,14 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
                 earliestRequestAt = clock.now.addingTimeInterval(retryAfter)
                 throw LastFMError.retryLater("Last.fm is busy. Aura will retry automatically.", after: retryAfter)
             }
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                throw LastFMError.transport("Last.fm returned HTTP \(http.statusCode).")
+            // Last.fm reports API errors, such as an expired session, with an HTTP
+            // error status and a JSON body. Read the body before judging the status.
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+            let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if !(200...299).contains(status), parsed?["error"] == nil {
+                throw LastFMError.transport("Last.fm returned HTTP \(status).")
             }
-            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw LastFMError.invalidResponse }
+            guard let object = parsed else { throw LastFMError.invalidResponse }
             let code = (object["error"] as? Int) ?? (object["error"] as? String).flatMap(Int.init)
             if let code {
                 if code == 29 {

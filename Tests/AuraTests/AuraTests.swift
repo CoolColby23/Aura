@@ -874,6 +874,41 @@ struct LastFMTransportTests {
         #expect(body.contains("api_sig="))
     }
 
+    /// Last.fm sends API errors with HTTP 403 and a JSON body. Treating those as
+    /// an outage hid expired sessions behind endless retries.
+    @Test(arguments: [403, 200])
+    func apiErrorsAreRecognizedWhateverTheHTTPStatus(status: Int) async throws {
+        let client = try await connectedClient(status: status, body: #"{"error":9,"message":"Invalid session key"}"#)
+        await #expect(throws: LastFMError.api(9, "Invalid session key")) {
+            try await client.scrobble(title: "Track", artist: "Artist", album: nil, duration: 180, startedAt: .now)
+        }
+    }
+
+    @Test func serverOutagesAreConnectionProblemsRatherThanRefusals() async throws {
+        let client = try await connectedClient(status: 503, body: "<html>unavailable</html>")
+        do {
+            try await client.scrobble(title: "Track", artist: "Artist", album: nil, duration: 180, startedAt: .now)
+            Issue.record("Expected an outage error")
+        } catch let error as LastFMError {
+            #expect(error.isConnectionIssue)
+            #expect(!error.isAccountIssue)
+        }
+    }
+
+    private func connectedClient(status: Int, body: String) async throws -> LastFMClient {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = CredentialStore(baseDirectory: directory)
+        try await store.set("key", for: .lastFMAPIKey)
+        try await store.set("secret", for: .lastFMSecret)
+        try await store.set("session", for: .lastFMSessionKey)
+        TestURLProtocol.handler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TestURLProtocol.self]
+        return LastFMClient(credentials: store, session: URLSession(configuration: configuration))
+    }
+
     @Test(arguments: ["180", "86400", "inf", "nan", "-1", "invalid"])
     func rateLimitPreservesBoundedServerRetryDelay(header: String) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1651,14 +1686,21 @@ struct PersistenceAndQueueTests {
         #expect(queue.retryDate(attempts: 99, from: start).timeIntervalSince(start) == 3_600)
     }
 
-    @Test func expiredAuthorizationBecomesPermanentFailure() async throws {
+    @Test func expiredAuthorizationHoldsPlaysUntilTheAccountIsReconnected() async throws {
         let store = try PersistenceStore(inMemory: true)
         store.enqueue(session())
         let queue = ScrobbleQueue(store: store, client: FailingSubmitter(error: .api(9, "Invalid session")))
+        var issues: [LastFMError] = []
+        queue.onConnectionIssue = { issues.append($0) }
+        await queue.process()
         await queue.process()
         let record = try #require(store.context.fetch(FetchDescriptor<ScrobbleRecord>()).first)
-        #expect(record.state == .permanentlyFailed)
-        #expect(record.attempts == 1)
+        #expect(record.state == .pending)
+        #expect(record.attempts == 0)
+        #expect(issues == [.api(9, "Invalid session")])
+        #expect(queue.isWaitingForAccount)
+        queue.resume()
+        #expect(!queue.isWaitingForAccount)
     }
 
     @Test func dailyScrobbleLimitStaysQueuedUntilTheLimitCanClear() async throws {

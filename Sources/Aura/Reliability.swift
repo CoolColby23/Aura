@@ -38,6 +38,10 @@ enum IntegrationPolicy {
     static let providerHealthRefreshInterval: TimeInterval = 15
     static let scrobbleWorkerInterval: TimeInterval = 30
     static let scrobbleRetryMaximum: TimeInterval = 3_600
+    static let connectionPauseMaximum: TimeInterval = 300
+    /// Roughly forty minutes of failed attempts, long enough to outlast a commute
+    /// or a short outage before mentioning it.
+    static let stuckScrobbleAttempts = 8
     static let lastFMTimeout: TimeInterval = 20
     static let artworkTimeout: TimeInterval = 8
     static let artworkDownloadLimit = 12_000_000

@@ -388,6 +388,25 @@ final class PersistenceStore {
         return records.count
     }
 
+    /// Versions before 2.1 gave up after ten failed attempts even when Last.fm was
+    /// simply unreachable. Puts those plays back in line; plays Last.fm refused
+    /// outright stopped on an earlier attempt and stay where they are.
+    @discardableResult
+    func rearmScrobblesAbandonedByAttemptLimit(now: Date = .now) -> Int {
+        let failedRaw = QueueState.permanentlyFailed.rawValue
+        let descriptor = FetchDescriptor<ScrobbleRecord>(
+            predicate: #Predicate { $0.stateRaw == failedRaw && $0.attempts >= 10 }
+        )
+        guard let records = try? context.fetch(descriptor), !records.isEmpty else { return 0 }
+        for record in records {
+            record.state = .pending
+            record.attempts = 0
+            record.nextAttemptAt = now
+        }
+        save()
+        return records.count
+    }
+
     /// Discards every play in one queue state, used to clear a block of listens
     /// that Last.fm will never accept. Returns how many records were removed.
     @discardableResult
