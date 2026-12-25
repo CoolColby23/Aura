@@ -57,10 +57,10 @@ struct PlayerReadingTests {
 
     @Test func tidalPositionAdvancesFromItsLastReport() {
         let reported = Date(timeIntervalSince1970: 1_000), now = reported.addingTimeInterval(30)
-        #expect(TidalNowPlayingProvider.position(elapsed: 10, reportedAt: reported, rate: 1, duration: 200, now: now) == 40)
-        #expect(TidalNowPlayingProvider.position(elapsed: 10, reportedAt: reported, rate: 0, duration: 200, now: now) == 10)
-        #expect(TidalNowPlayingProvider.position(elapsed: 190, reportedAt: reported, rate: 1, duration: 200, now: now) == 200)
-        #expect(TidalNowPlayingProvider.position(elapsed: 10, reportedAt: nil, rate: 1, duration: 200, now: now) == 10)
+        #expect(TidalPlaybackProvider.position(elapsed: 10, reportedAt: reported, rate: 1, duration: 200, now: now) == 40)
+        #expect(TidalPlaybackProvider.position(elapsed: 10, reportedAt: reported, rate: 0, duration: 200, now: now) == 10)
+        #expect(TidalPlaybackProvider.position(elapsed: 190, reportedAt: reported, rate: 1, duration: 200, now: now) == 200)
+        #expect(TidalPlaybackProvider.position(elapsed: 10, reportedAt: nil, rate: 1, duration: 200, now: now) == 10)
     }
 
     private func track(_ duration: Double = 200) -> TrackMetadata {

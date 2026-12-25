@@ -158,6 +158,9 @@ struct NowPlayingView: View {
                     model.retryCurrentArtwork()
                 }
             }
+            if let track = model.snapshot.track, !model.demoModeEnabled {
+                DontScrobbleMenu(title: track.title, artist: track.artist, platform: track.platform)
+            }
             Button("Discord Settings", systemImage: "bubble.left.and.bubble.right") {
                 model.openSettings(.discord)
             }

@@ -5,9 +5,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ListeningHistoryView: View {
-    @State private var period: HistoryPeriod = .month
+    @State private var range = HistoryRange.period(.month)
 
-    var body: some View { ListeningHistoryContent(period: $period) }
+    var body: some View { ListeningHistoryContent(range: $range) }
 }
 
 private struct ListeningHistoryContent: View {
@@ -15,22 +15,35 @@ private struct ListeningHistoryContent: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
-    /// The chosen period and the one before it, which comparisons need. History
+    /// The chosen range and the one before it, which comparisons need. History
     /// has no size limit, so only "All Time" loads all of it.
-    @Query private var records: [ActivityRecord]
-    @Binding private var period: HistoryPeriod
+    @Query private var storedRecords: [ActivityRecord]
+    @Binding private var range: HistoryRange
+    @State private var years: [Int] = []
+    @State private var reviewYear = Calendar.current.component(.year, from: .now)
     @State private var searchText = ""
-    @State private var outcome: HistoryOutcomeFilter = .all
+    @State private var status: PlayStatus?
     @State private var tab: HistoryTab = .overview
     @State private var includeLastFMInActivity = false
     @State private var showingClearConfirmation = false
     @State private var exportDocument: HistoryCSVDocument?
     @State private var showingExporter = false
 
-    init(period: Binding<HistoryPeriod>) {
-        _period = period
-        let cutoff = period.wrappedValue.queryCutoff(from: .now)
-        _records = Query(filter: #Predicate { $0.startedAt >= cutoff }, sort: \.startedAt, order: .reverse)
+    init(range: Binding<HistoryRange>) {
+        _range = range
+        let (start, end) = range.wrappedValue.queryBounds()
+        _storedRecords = Query(filter: #Predicate { $0.startedAt >= start && $0.startedAt < end }, sort: \.startedAt, order: .reverse)
+    }
+
+    private var records: [ActivityRecord] { storedRecords.withoutDemoPlays(unless: model.demoModeEnabled) }
+
+    /// Every calendar year since the first play, newest first.
+    private func loadYears() {
+        var descriptor = FetchDescriptor<ActivityRecord>(sortBy: [SortDescriptor(\.startedAt)])
+        descriptor.fetchLimit = 1
+        guard let first = try? modelContext.fetch(descriptor).first?.startedAt else { return }
+        let thisYear = Calendar.current.component(.year, from: .now)
+        years = Array((min(Calendar.current.component(.year, from: first), thisYear)...thisYear).reversed())
     }
 
     private var hasNoHistory: Bool {
@@ -61,6 +74,8 @@ private struct ListeningHistoryContent: View {
                         overview
                     case .insights:
                         insights
+                    case .review:
+                        YearInReviewView(year: reviewYear)
                     case .activity:
                         if includeLastFMInActivity { lastFMRemoteSection }
                         historyList
@@ -89,7 +104,7 @@ private struct ListeningHistoryContent: View {
                         }
                         .disabled(!hasLastFMConnection || model.lastFMRemoteTracksLoading)
                     }
-                    if tab != .lastFM {
+                    if tab != .lastFM, tab != .review {
                         Button("Export Local History…", systemImage: "square.and.arrow.up") { exportLocalHistory() }
                             .help("Exports Aura’s local listening history matching the current filters. Last.fm scrobbles aren’t included.")
                             .disabled(exportableRecords.isEmpty)
@@ -116,6 +131,7 @@ private struct ListeningHistoryContent: View {
             contentType: .commaSeparatedText,
             defaultFilename: "Aura-Local-History"
         ) { _ in exportDocument = nil }
+        .task(id: records.last?.id) { loadYears() }
         .task(id: tab == .lastFM || includeLastFMInActivity) {
             if tab == .lastFM || includeLastFMInActivity {
                 await model.refreshLastFMRemoteHistory()
@@ -129,23 +145,30 @@ private struct ListeningHistoryContent: View {
     private var headerControls: some View {
         switch tab {
         case .overview, .insights:
-            periodPicker
+            rangePicker
+        case .review:
+            Picker("Year", selection: $reviewYear) {
+                ForEach(years.isEmpty ? [reviewYear] : years, id: \.self) { Text(String($0)).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
         case .activity:
             HStack(spacing: BrandSpacing.sm) {
                 Menu {
-                    Picker("Outcome", selection: $outcome) {
-                        ForEach(HistoryOutcomeFilter.allCases) { Text($0.rawValue).tag($0) }
+                    Picker("Status", selection: $status) {
+                        Text("All Plays").tag(PlayStatus?.none)
+                        ForEach(PlayStatus.allCases) { Text($0.rawValue).tag(PlayStatus?.some($0)) }
                     }
                     .pickerStyle(.inline)
                     Divider()
                     Toggle("Include Last.fm Scrobbles", isOn: $includeLastFMInActivity)
                 } label: {
-                    Label(outcome == .all ? "Filter" : outcome.rawValue, systemImage: "line.3.horizontal.decrease")
+                    Label(status?.rawValue ?? "Filter", systemImage: "line.3.horizontal.decrease")
                 }
                 .menuStyle(.button)
                 .auraButton()
                 .fixedSize()
-                periodPicker
+                rangePicker
             }
         case .lastFM:
             if model.lastFMRemoteTracksLoading {
@@ -160,21 +183,14 @@ private struct ListeningHistoryContent: View {
         }
     }
 
-    private var periodPicker: some View {
-        Picker("Period", selection: $period) {
-            ForEach(HistoryPeriod.allCases) { Text($0.rawValue).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize()
-    }
+    private var rangePicker: some View { HistoryRangePicker(range: $range, years: years) }
 
     private var headerDetail: String {
         switch tab {
         case .overview, .insights:
-            return period == .all
-                ? "Everything Aura has recorded on this Mac. It never leaves this Mac."
-                : "The last \(period.rawValue.lowercased()) on this Mac. It never leaves this Mac."
+            return "\(range.sentence) on this Mac. It never leaves this Mac."
+        case .review:
+            return "Your listening for the whole year. It never leaves this Mac."
         case .activity:
             return "Every play Aura recorded, newest first."
         case .lastFM:
@@ -198,6 +214,8 @@ private struct ListeningHistoryContent: View {
     private var overview: some View {
         let insights = extendedInsights
         let summary = self.summary
+        let timeline = ListeningTimeline(
+            dates: periodAndSearchRecords.filter(\.countsAsListen).map(\.startedAt), bounds: range.bounds())
         StatBand(
             items: [
                 .init(
@@ -225,26 +243,7 @@ private struct ListeningHistoryContent: View {
             alignment: .leading,
             spacing: BrandMetrics.gridSpacing
         ) {
-            ChartSurface(title: "Last 7 days", caption: "\(summary.dailyCounts.reduce(0) { $0 + $1.plays }) listens") {
-                Chart(summary.dailyCounts) { item in
-                    BarMark(x: .value("Day", item.day, unit: .day), y: .value("Listens", item.plays), width: .ratio(0.55))
-                        .foregroundStyle(theme.primaryColor.gradient)
-                        .clipShape(.rect(cornerRadius: 5, style: .continuous))
-                }
-                .chartXAxis {
-                    AxisMarks(values: .stride(by: .day)) { _ in
-                        AxisValueLabel(format: .dateTime.weekday(.abbreviated))
-                    }
-                }
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
-                        AxisGridLine().foregroundStyle(BrandColors.hairline)
-                        AxisValueLabel()
-                    }
-                }
-                .frame(height: 180)
-                .accessibilityLabel("Listens during the most recent seven days using the active filters")
-            }
+            timelineChart(timeline)
             ChartSurface(title: "Top artists", caption: "By listens") {
                 if summary.topArtists.isEmpty {
                     Text("No played tracks in this period.")
@@ -260,7 +259,30 @@ private struct ListeningHistoryContent: View {
             }
         }
 
-        weeklyRecap
+        if case .period = range { weeklyRecap }
+    }
+
+    private func timelineChart(_ timeline: ListeningTimeline) -> some View {
+        ChartSurface(title: "Listens over time", caption: timeline.unitName) {
+            Chart(timeline.bars) { bar in
+                BarMark(x: .value("Date", bar.start, unit: timeline.unit), y: .value("Listens", bar.plays), width: .ratio(0.6))
+                    .foregroundStyle(theme.primaryColor.gradient)
+                    .clipShape(.rect(cornerRadius: 4, style: .continuous))
+            }
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: min(timeline.bars.count, 7))) { _ in
+                    AxisValueLabel(format: timeline.labelFormat)
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
+                    AxisGridLine().foregroundStyle(BrandColors.hairline)
+                    AxisValueLabel()
+                }
+            }
+            .frame(height: 180)
+            .accessibilityLabel("Listens over time, \(timeline.unitName.lowercased()), using the active filters")
+        }
     }
 
     private var weeklyRecap: some View {
@@ -325,7 +347,7 @@ private struct ListeningHistoryContent: View {
             }
         }
         Text(
-            "Comparisons use the immediately preceding equal-length period and all available local history. Search does not change comparison values; retention settings may limit older data."
+            "Comparisons use the equal stretch of time just before and all available local history. Search does not change comparison values; retention settings may limit older data."
         )
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -441,7 +463,7 @@ private struct ListeningHistoryContent: View {
             AuraEmptyState(
                 symbol: "magnifyingglass",
                 title: "No matches",
-                message: "Adjust the search, the period, or the outcome filter."
+                message: "Adjust the search, the period, or the status filter."
             )
         } else {
             LazyVStack(alignment: .leading, spacing: BrandSpacing.lg) {
@@ -460,12 +482,22 @@ private struct ListeningHistoryContent: View {
                             ForEach(Array(group.records.enumerated()), id: \.element.id) { index, record in
                                 if index > 0 { RowDivider(inset: BrandMetrics.rowArtwork + BrandMetrics.cardContentSpacing) }
                                 HistoryRow(record: record, currentArtwork: isCurrent(record) ? model.artworkData : nil)
+                                    .contextMenu { rowMenu(for: record) }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func rowMenu(for record: ActivityRecord) -> some View {
+        if [.waiting, .notAccepted].contains(record.status) {
+            Button("Show in Pending Plays", systemImage: "tray.full") { model.navigate(to: .queue) }
+        }
+        DontScrobbleMenu(
+            title: record.title, artist: record.artist, platform: record.platformRaw.flatMap(PlaybackPlatform.init(rawValue:)))
     }
 
     private struct DayGroup {
@@ -494,7 +526,9 @@ private struct ListeningHistoryContent: View {
         if let days = calendar.dateComponents([.day], from: day, to: calendar.startOfDay(for: .now)).day, days < 7 {
             return day.formatted(.dateTime.weekday(.wide))
         }
-        return day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        let isThisYear = calendar.isDate(day, equalTo: .now, toGranularity: .year)
+        let style = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day()
+        return day.formatted(isThisYear ? style : style.year())
     }
 
     // MARK: Last.fm
@@ -559,28 +593,25 @@ private struct ListeningHistoryContent: View {
 
     private var summary: ListeningSummary { ListeningSummary(records: periodAndSearchRecords) }
     private var extendedInsights: ExtendedListeningInsights {
-        ExtendedListeningInsights(records: records, period: period)
+        ExtendedListeningInsights(records: records, range: range)
     }
 
     private func periodComparisonDetail(_ insights: ExtendedListeningInsights) -> String {
-        if period == .all { return "Totals across all listening history on this Mac." }
-        let comparisonPeriod = "\(period.dayCount ?? 0) days"
-        if insights.comparison.listenDelta == nil {
-            return "Comparisons appear once there is an earlier \(comparisonPeriod) of history."
-        }
-        return "Changes are against the previous \(comparisonPeriod)."
+        guard let earlier = range.comparisonName else { return "Totals across all listening history on this Mac." }
+        if insights.comparison.listenDelta == nil { return "There is nothing from \(earlier) to compare with." }
+        return "Changes are against \(earlier)."
     }
 
     private func comparison(_ delta: Int?) -> StatBand.Delta? {
-        guard period != .all, let delta else { return nil }
+        guard let delta else { return nil }
         return StatBand.Delta(value: delta)
     }
 
     /// Records matching the shared period and search controls. Overview and Insights read from this.
     private var periodAndSearchRecords: [ActivityRecord] {
-        let cutoff = period.cutoff(from: .now)
+        let bounds = range.bounds()
         return records.filter { record in
-            let matchesPeriod = cutoff.map { record.startedAt >= $0 } ?? true
+            let matchesPeriod = bounds.contains(record.startedAt)
             let matchesSearch =
                 searchText.isEmpty
                 || [record.title, record.artist, record.album ?? ""]
@@ -589,27 +620,20 @@ private struct ListeningHistoryContent: View {
         }
     }
 
-    /// Activity-tab records: the shared controls plus the Activity-only outcome filter.
+    /// Activity-tab records: the shared controls plus the Activity-only status filter.
     private var filteredRecords: [ActivityRecord] {
-        periodAndSearchRecords.filter { record in
-            switch outcome {
-            case .all: true
-            case .played: record.outcomeLabel == "Played"
-            case .listened: record.outcomeLabel == "Listened"
-            case .skipped: record.outcomeLabel == "Skipped"
-            case .interrupted: record.outcomeLabel == "Interrupted"
-            }
-        }
+        guard let status else { return periodAndSearchRecords }
+        return periodAndSearchRecords.filter { $0.status == status }
     }
 
     /// What "Export Local History" writes: local Aura records only, never Last.fm scrobbles, using the
-    /// current period/search filters (plus the outcome filter where it is visible). The Last.fm tab shows
+    /// current period/search filters (plus the status filter where it is visible). The Last.fm tab shows
     /// no local rows, so nothing is exportable there.
     private var exportableRecords: [ActivityRecord] {
         switch tab {
         case .activity: filteredRecords
         case .overview, .insights: periodAndSearchRecords
-        case .lastFM: []
+        case .lastFM, .review: []
         }
     }
 
@@ -634,6 +658,7 @@ private struct ListeningHistoryContent: View {
 private enum HistoryTab: String, CaseIterable, Identifiable {
     case overview = "Overview"
     case insights = "Insights"
+    case review = "Year"
     case activity = "Activity"
     case lastFM = "Last.fm"
 
@@ -643,6 +668,7 @@ private enum HistoryTab: String, CaseIterable, Identifiable {
         switch self {
         case .overview: "Your listening"
         case .insights: "Insights"
+        case .review: "Year in review"
         case .activity: "Activity"
         case .lastFM: "Last.fm"
         }
@@ -749,7 +775,7 @@ private struct StatBlock: View {
     }
 }
 
-private struct ChartSurface<Content: View>: View {
+struct ChartSurface<Content: View>: View {
     let title: String
     var caption: String?
     @ViewBuilder var content: Content
@@ -775,7 +801,7 @@ private struct ChartSurface<Content: View>: View {
     }
 }
 
-private struct RankedList: View {
+struct RankedList: View {
     let items: [RankedListen]
     var showsBars = false
     @Environment(\.appTheme) private var theme
@@ -817,7 +843,7 @@ private struct RankedList: View {
     }
 }
 
-private struct RecapFact: View {
+struct RecapFact: View {
     let label: String
     let value: String
 
@@ -841,17 +867,18 @@ private struct HistoryRow: View {
     var body: some View {
         HStack(spacing: BrandMetrics.cardContentSpacing) {
             ArtworkView(data: currentArtwork ?? record.artworkData, size: BrandMetrics.rowArtwork)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(record.title)
-                    .font(.callout.weight(.semibold))
-                    .lineLimit(1)
-                Text([record.artist, record.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            // In a narrow window the status moves under the song, so neither is cut off.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: BrandSpacing.sm) {
+                    song.frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity, alignment: .leading)
+                    status(alignment: .trailing)
+                }
+                VStack(alignment: .leading, spacing: BrandSpacing.xs) {
+                    song
+                    status(alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Spacer(minLength: BrandSpacing.sm)
-            OutcomeLabel(outcome: record.outcomeLabel)
             Text(record.startedAt, format: .dateTime.hour().minute())
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.tertiary)
@@ -860,6 +887,31 @@ private struct HistoryRow: View {
         .padding(.vertical, BrandSpacing.xs + 2)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
+    }
+
+    private var song: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(record.title)
+                .font(.callout.weight(.semibold))
+                .lineLimit(1)
+            Text([record.artist, record.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+
+    private func status(alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
+            PlayStatusPill(status: record.status)
+            if let reason = record.statusReason {
+                Text(reason)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize()
+        .help(record.status.help)
     }
 }
 
@@ -927,26 +979,22 @@ private struct LastFMRemoteHistoryRow: View {
     }
 }
 
-private struct OutcomeLabel: View {
-    let outcome: String
-    @Environment(\.appTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
+private struct PlayStatusPill: View {
+    let status: PlayStatus
 
     var body: some View {
-        StatusPill(title: outcome, symbol: symbol, tint: tint)
+        StatusPill(title: status.rawValue, symbol: status.symbol, tint: tint)
     }
 
-    private var symbol: String {
-        switch outcome {
-        case "Skipped": "forward.fill"
-        case "Interrupted": "pause.fill"
-        case "Failed": "exclamationmark"
-        default: "checkmark"
-        }
-    }
-
+    /// Color follows the question people ask: green reached Last.fm, amber is on
+    /// its way, red needs a look, and grey stayed here.
     private var tint: Color {
-        ["Skipped", "Interrupted"].contains(outcome) ? BrandColors.neutral : theme.readablePrimary(for: colorScheme)
+        switch status {
+        case .scrobbled: BrandColors.success
+        case .waiting: BrandColors.warning
+        case .notAccepted: BrandColors.error
+        case .notScrobbled, .skipped, .stoppedEarly, .unknown: BrandColors.neutral
+        }
     }
 }
 

@@ -115,6 +115,8 @@ struct PlaybackSession: Identifiable, Sendable, Codable, Hashable {
     var lastPosition: TimeInterval
     var eligibility: ScrobbleEligibility
     var outcome: SessionOutcome
+    /// Why this play will not reach Last.fm, once it is finished.
+    var scrobbleNote: ScrobbleNote?
 
     var duplicateKey: String {
         // A minute bucket collapses short repeat-one plays. Keep the full start
@@ -147,6 +149,14 @@ enum ScrobblePresentationState: Sendable, Equatable {
 }
 
 extension PlaybackSession {
+    /// The note for a finished play that never reached the scrobble threshold.
+    var unscrobbledNote: ScrobbleNote? {
+        guard outcome == .listened else { return nil }
+        if track.isScrobbleable { return .notEnoughPlayed }
+        if track.isStream { return .stream }
+        return track.duration > 0 && track.duration <= 30 ? .tooShort : .missingDetails
+    }
+
     var scrobbleThreshold: TimeInterval {
         if track.isAppleMusicRadio, track.duration <= 30 { return 30 }
         return min(track.duration * 0.5, 240)

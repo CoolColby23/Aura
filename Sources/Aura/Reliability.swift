@@ -36,6 +36,10 @@ enum IntegrationPolicy {
     static let idlePollInterval: TimeInterval = 5
     static let playerEventFollowUpInterval: TimeInterval = 1
     static let youtubePollInterval: TimeInterval = 5
+    /// Each reading starts a short-lived helper, so positions in between are worked out.
+    static let tidalReadInterval: TimeInterval = 5
+    static let lastFMApprovalInterval: TimeInterval = 3
+    static let lastFMApprovalTimeout: TimeInterval = 600
     static let providerHealthRefreshInterval: TimeInterval = 15
     static let scrobbleWorkerInterval: TimeInterval = 30
     static let scrobbleRetryMaximum: TimeInterval = 3_600

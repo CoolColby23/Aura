@@ -85,7 +85,8 @@ enum AuraSchemaV1: VersionedSchema {
 
         init(session: PlaybackSession, artworkData: Data? = nil) {
             id = session.id; title = session.track.title; artist = session.track.artist
-            album = session.track.album; startedAt = session.startedAt; outcomeRaw = session.outcome.rawValue
+            album = session.track.album; startedAt = session.startedAt
+            outcomeRaw = StoredOutcome(session.outcome, note: session.scrobbleNote).raw
             persistentID = session.track.identity.persistentID
             duration = session.track.duration; trackDuration = session.track.duration
             listenedTime = session.accumulatedPlayTime; finalizedAt = .now
@@ -99,8 +100,9 @@ enum AuraSchemaV1: VersionedSchema {
             listenedTime = play.listenedTime; finalizedAt = play.finalizedAt; platformRaw = play.platformRaw
         }
 
+        /// The outcome names used by the frozen CSV format.
         var outcomeLabel: String {
-            switch SessionOutcome(rawValue: outcomeRaw) {
+            switch StoredOutcome(raw: outcomeRaw).outcome {
             case .played, .queued, .submitted: "Played"
             case .listened: "Listened"
             case .skipped: "Skipped"
@@ -252,12 +254,58 @@ final class PersistenceStore {
     func record(_ session: PlaybackSession, artworkData: Data? = nil) {
         // A play already on file (for example after recovering an interrupted
         // session) is replaced rather than recorded twice; `id` is unique.
-        context.insert(ActivityRecord(session: session, artworkData: artworkData.flatMap(HistoryArtwork.thumbnail)))
+        let row = ActivityRecord(session: session, artworkData: artworkData.flatMap(HistoryArtwork.thumbnail))
+        // What already happened with Last.fm outlives a play that was resumed.
+        if session.outcome == .played, let earlier = activity(id: session.id)?.storedOutcome,
+            [.queued, .submitted, .failed].contains(earlier.outcome)
+        {
+            row.outcomeRaw = earlier.raw
+        }
+        context.insert(row)
         // The retention setting is the only thing that may remove plays. Covers
         // are decoration, so just the newest rows keep one.
         dropArtworkBeyondLimit()
         removeActivity(olderThanDays: Preferences.shared.historyRetentionDays)
         save()
+    }
+
+    private func activity(id: UUID) -> ActivityRecord? {
+        try? context.fetch(FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.id == id })).first
+    }
+
+    /// Carries what happened to a queued play over to its row in History. The two
+    /// share the exact start time, which survives a corrected title or artist.
+    func updateHistory(startedAt: Date, to outcome: SessionOutcome, note: ScrobbleNote? = nil) {
+        let descriptor = FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.startedAt == startedAt })
+        guard let rows = try? context.fetch(descriptor) else { return }
+        for row in rows where [.queued, .submitted, .failed].contains(row.storedOutcome.outcome) {
+            row.outcomeRaw = StoredOutcome(outcome, note: note).raw
+        }
+    }
+
+    /// Earlier versions left every sent play marked as waiting. A play leaves the
+    /// queue once Last.fm accepts it, so one that is no longer there was sent.
+    @discardableResult
+    func settleSentPlays() -> Int {
+        let queuedRaw = SessionOutcome.queued.rawValue
+        let submittedRaw = QueueState.submitted.rawValue
+        guard
+            let rows = try? context.fetch(FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.outcomeRaw == queuedRaw })),
+            !rows.isEmpty,
+            let unsent = try? context.fetch(FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.stateRaw != submittedRaw }))
+        else { return 0 }
+        let states = Dictionary(unsent.map { ($0.startedAt, $0.state) }, uniquingKeysWith: { first, _ in first })
+        var changed = 0
+        for row in rows {
+            switch states[row.startedAt] {
+            case nil: row.outcomeRaw = SessionOutcome.submitted.rawValue
+            case .permanentlyFailed: row.outcomeRaw = SessionOutcome.failed.rawValue
+            default: continue
+            }
+            changed += 1
+        }
+        if changed > 0 { save() }
+        return changed
     }
 
     private func dropArtworkBeyondLimit() {
@@ -356,6 +404,7 @@ final class PersistenceStore {
         record.attempts = 0
         record.nextAttemptAt = now
         record.lastError = nil
+        updateHistory(startedAt: record.startedAt, to: .queued)
         save()
         return true
     }
@@ -363,6 +412,7 @@ final class PersistenceStore {
     func removeScrobble(id: UUID) {
         let descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.id == id })
         guard let record = try? context.fetch(descriptor).first else { return }
+        updateHistory(startedAt: record.startedAt, to: .played, note: .removed)
         context.delete(record)
         save()
     }
@@ -383,6 +433,7 @@ final class PersistenceStore {
             record.attempts = 0
             record.nextAttemptAt = now
             record.lastError = nil
+            updateHistory(startedAt: record.startedAt, to: .queued)
         }
         save()
         return records.count
@@ -402,6 +453,7 @@ final class PersistenceStore {
             record.state = .pending
             record.attempts = 0
             record.nextAttemptAt = now
+            updateHistory(startedAt: record.startedAt, to: .queued)
         }
         save()
         return records.count
@@ -416,7 +468,10 @@ final class PersistenceStore {
             predicate: #Predicate { $0.stateRaw == stateRaw }
         )
         guard let records = try? context.fetch(descriptor), !records.isEmpty else { return 0 }
-        records.forEach(context.delete)
+        for record in records {
+            updateHistory(startedAt: record.startedAt, to: .played, note: .removed)
+            context.delete(record)
+        }
         save()
         return records.count
     }
@@ -444,6 +499,7 @@ final class PersistenceStore {
         record.attempts = 0
         record.nextAttemptAt = now
         record.lastError = nil
+        updateHistory(startedAt: record.startedAt, to: .queued)
         save()
         return true
     }

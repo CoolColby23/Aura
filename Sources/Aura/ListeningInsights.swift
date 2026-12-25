@@ -1,18 +1,10 @@
 import Foundation
 
-enum HistoryOutcomeFilter: String, CaseIterable, Identifiable {
-    case all = "All"
-    case played = "Played"
-    case listened = "Listened"
-    case skipped = "Skipped"
-    case interrupted = "Interrupted"
-    var id: Self { self }
-}
-
 enum HistoryPeriod: String, CaseIterable, Identifiable {
     case week = "7 Days"
     case month = "30 Days"
     case quarter = "90 Days"
+    case year = "1 Year"
     case all = "All Time"
     var id: Self { self }
 
@@ -21,6 +13,7 @@ enum HistoryPeriod: String, CaseIterable, Identifiable {
         case .week: calendar.date(byAdding: .day, value: -7, to: now)
         case .month: calendar.date(byAdding: .day, value: -30, to: now)
         case .quarter: calendar.date(byAdding: .day, value: -90, to: now)
+        case .year: calendar.date(byAdding: .day, value: -365, to: now)
         case .all: nil
         }
     }
@@ -37,6 +30,7 @@ enum HistoryPeriod: String, CaseIterable, Identifiable {
         case .week: 7;
         case .month: 30;
         case .quarter: 90;
+        case .year: 365;
         case .all: nil
         }
     }
@@ -48,22 +42,15 @@ struct ArtistPlayCount: Identifiable, Equatable {
     let plays: Int
 }
 
-struct DailyListenCount: Identifiable, Equatable {
-    var id: Date { day }
-    let day: Date
-    let plays: Int
-}
-
 struct ListeningSummary {
     let total: Int
     let played: Int
     let skipped: Int
     let listeningMinutes: Int
     let topArtists: [ArtistPlayCount]
-    let dailyCounts: [DailyListenCount]
 
     @MainActor
-    init(records: [ActivityRecord], now: Date = .now, calendar: Calendar = .current) {
+    init(records: [ActivityRecord]) {
         total = records.count
         played = records.filter(\.countsAsListen).count
         skipped = records.filter { $0.outcomeLabel == "Skipped" }.count
@@ -82,15 +69,6 @@ struct ListeningSummary {
             return lhs.artist.localizedCaseInsensitiveCompare(rhs.artist) == .orderedAscending
         }
         topArtists = Array(artistCounts.prefix(5))
-
-        let start = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -6, to: now) ?? now)
-        let grouped = Dictionary(grouping: records.filter { $0.startedAt >= start && $0.countsAsListen }) {
-            calendar.startOfDay(for: $0.startedAt)
-        }
-        dailyCounts = (0..<7).compactMap { offset in
-            guard let day = calendar.date(byAdding: .day, value: offset, to: start) else { return nil }
-            return DailyListenCount(day: day, plays: grouped[day]?.count ?? 0)
-        }
     }
 }
 
@@ -188,17 +166,11 @@ struct ExtendedListeningInsights {
     let platformCounts: [PlatformListenCount]
 
     @MainActor
-    init(records: [ActivityRecord], period: HistoryPeriod, now: Date = .now, calendar: Calendar = .current) {
-        let currentStart = period.cutoff(from: now, calendar: calendar)
-        let current = records.filter { record in currentStart.map { record.startedAt >= $0 } ?? true }
-        let previous: [ActivityRecord]?
-        if let days = period.dayCount,
-            let start = currentStart,
-            let previousStart = calendar.date(byAdding: .day, value: -days, to: start)
-        {
-            previous = records.filter { $0.startedAt >= previousStart && $0.startedAt < start }
-        } else {
-            previous = nil
+    init(records: [ActivityRecord], range: HistoryRange, now: Date = .now, calendar: Calendar = .current) {
+        let bounds = range.bounds(now: now, calendar: calendar)
+        let current = records.filter { bounds.contains($0.startedAt) }
+        let previous = range.previousBounds(now: now, calendar: calendar).map { earlier in
+            records.filter { earlier.contains($0.startedAt) }
         }
         comparison = MetricComparison(
             current: Self.metrics(current),
@@ -227,7 +199,7 @@ struct ExtendedListeningInsights {
         )
     }
 
-    @MainActor private static func rank(
+    @MainActor static func rank(
         _ records: [ActivityRecord], key: (ActivityRecord) -> (String, String?)
     ) -> [RankedListen] {
         let grouped = Dictionary(grouping: records) {
@@ -246,8 +218,8 @@ struct ExtendedListeningInsights {
     }
 }
 
-private extension ActivityRecord {
-    var countsAsListen: Bool { outcomeLabel == "Played" || outcomeLabel == "Listened" }
+extension ActivityRecord {
+    var countsAsListen: Bool { ["Played", "Listened", "Failed"].contains(outcomeLabel) }
 }
 
 enum HistoryCSVExporter {

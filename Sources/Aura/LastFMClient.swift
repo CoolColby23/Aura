@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 enum LastFMError: LocalizedError, Equatable {
-    case missingCredentials, unauthenticated, invalidResponse, rejected(String)
+    case missingCredentials, unauthenticated, invalidResponse, approvalTimedOut, rejected(String)
     /// Last.fm refused this play for a reason that can clear. `after` is the minimum wait before another attempt.
     case retryLater(String, after: TimeInterval)
     case api(Int, String), transport(String)
@@ -11,6 +11,7 @@ enum LastFMError: LocalizedError, Equatable {
         switch self {
         case .missingCredentials: "Enter a Last.fm API key and shared secret."
         case .unauthenticated: "Connect your Last.fm account."
+        case .approvalTimedOut: "Aura stopped waiting for approval. Try again when you’re ready."
         case .invalidResponse: "Last.fm returned an invalid response."
         case .rejected(let message), .retryLater(let message, _), .api(_, let message), .transport(let message): message
         }
@@ -24,6 +25,15 @@ extension LastFMError {
         switch self {
         case .missingCredentials, .unauthenticated: true
         case .api(let code, _): [4, 9, 10, 14, 15, 17, 26].contains(code)
+        default: false
+        }
+    }
+
+    /// Waiting for the browser: not approved yet, or a hiccup worth another try.
+    var mayStillBeApproved: Bool {
+        switch self {
+        case .api(let code, _): [8, 11, 14, 16].contains(code)
+        case .transport, .retryLater: true
         default: false
         }
     }
@@ -85,6 +95,23 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         try await credentialsStore.set(name, for: .lastFMUsername)
         try await credentialsStore.remove(.lastFMAuthToken)
         return name
+    }
+
+    /// Finishes signing in once the person approves Aura in the browser. Last.fm has
+    /// no way to call back into a Mac app, so Aura asks until it hears yes.
+    func waitForApproval(
+        every interval: TimeInterval = IntegrationPolicy.lastFMApprovalInterval,
+        timeout: TimeInterval = IntegrationPolicy.lastFMApprovalTimeout
+    ) async throws -> String {
+        let deadline = clock.now.addingTimeInterval(timeout)
+        while true {
+            try Task.checkCancellation()
+            do { return try await completeAuthorization() } catch let error as LastFMError {
+                guard error.mayStillBeApproved else { throw error }
+                guard clock.now < deadline else { throw LastFMError.approvalTimedOut }
+            }
+            try await clock.sleep(until: clock.now.addingTimeInterval(interval))
+        }
     }
 
     func updateNowPlaying(_ playback: PlaybackSession) async throws {

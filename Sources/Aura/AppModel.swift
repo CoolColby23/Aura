@@ -50,6 +50,8 @@ final class AppModel {
     var lastFMRemoteTracksUpdatedAt: Date?
     var lastFMRemoteTracksError: String?
     var lastFMHistoryNeedsPro = false
+    var lastFMApproval = LastFMApproval.idle
+    @ObservationIgnored private var approvalTask: Task<Void, Never>?
     var lastFMRemoteTracksLoading = false
     let preferences: Preferences
 
@@ -74,6 +76,8 @@ final class AppModel {
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
     @ObservationIgnored private var privacyTask: Task<Void, Never>?
     @ObservationIgnored private var pendingScrobbleSessionIDs: Set<UUID> = []
+    /// Why a play that passed the threshold was not approved for Last.fm.
+    @ObservationIgnored private var heldScrobbles: [UUID: ScrobbleNote] = [:]
     @ObservationIgnored private var sectionObserver: NSObjectProtocol?
     @ObservationIgnored private var privateModeIntentObserver: NSObjectProtocol?
     @ObservationIgnored private var shutdownTask: Task<Void, Never>?
@@ -165,6 +169,7 @@ final class AppModel {
         }
         store.onError = { [weak self] error in self?.persistenceIssue = error.localizedDescription }
         store.rearmScrobblesAbandonedByAttemptLimit(now: clock.now)
+        store.settleSentPlays()
         queue.start()
         monitoringTask = Task {
             await restoreCheckpoint()
@@ -262,6 +267,7 @@ final class AppModel {
             if let session = await tracker.shutdown(at: clock.now) {
                 finalize(session, artworkData: artworkData)
             }
+            if demoModeEnabled { store.clearDemoActivity() }
             await saveCheckpointIfNeeded(force: true)
             WidgetSnapshotService.publishStopped(isPrivate: isPrivate, at: clock.now)
             await discord.clear(); await monitor.stop()
@@ -370,22 +376,59 @@ final class AppModel {
 
     func beginLastFMAuthorization() async {
         await saveCredentials()
-        do { NSWorkspace.shared.open(try await lastFM.beginAuthorization()); lastFMStatus = .connecting } catch { updateLastFMStatus(for: error) }
+        do {
+            NSWorkspace.shared.open(try await lastFM.beginAuthorization())
+            lastFMStatus = .connecting
+            waitForLastFMApproval()
+        } catch {
+            lastFMApproval = .failed(error.localizedDescription)
+            updateLastFMStatus(for: error)
+        }
     }
 
-    func completeLastFMAuthorization() async {
-        do {
-            lastFMUsername = try await lastFM.completeAuthorization()
-            preferences.lastFMEnabled = true
-            lastFMStatus = .connected
-            queue.resume()
-            queue.start()
-            await queue.process()
-            await refreshLastFMRemoteHistory()
-        } catch { updateLastFMStatus(for: error) }
+    private func waitForLastFMApproval() {
+        approvalTask?.cancel()
+        lastFMApproval = .waiting
+        approvalTask = Task { [weak self, lastFM] in
+            do {
+                let name = try await lastFM.waitForApproval()
+                guard !Task.isCancelled else { return }
+                // Bring Aura back from the browser to show that it worked.
+                NSApp?.activate()
+                await self?.finishLastFMAuthorization(as: name)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.lastFMApproval = .failed(error.localizedDescription)
+                self?.showLastFMSignedOut()
+            }
+        }
+    }
+
+    func cancelLastFMAuthorization() {
+        approvalTask?.cancel()
+        lastFMApproval = .idle
+        showLastFMSignedOut()
+        Task { try? await credentials.remove(.lastFMAuthToken) }
+    }
+
+    private func showLastFMSignedOut() {
+        lastFMStatus = preferences.lastFMEnabled ? .authorizationExpired : .disabled
+    }
+
+    private func finishLastFMAuthorization(as name: String) async {
+        lastFMUsername = name
+        lastFMApproval = .idle
+        preferences.lastFMEnabled = true
+        lastFMStatus = .connected
+        queue.resume()
+        queue.start()
+        await queue.process()
+        await refreshLastFMRemoteHistory()
     }
 
     func disconnectLastFM() async {
+        approvalTask?.cancel()
+        lastFMApproval = .idle
         try? await credentials.remove(.lastFMAuthToken)
         try? await credentials.remove(.lastFMSessionKey)
         try? await credentials.remove(.lastFMUsername)
@@ -498,7 +541,7 @@ final class AppModel {
         ytmDesktopStatus = await credentials.value(for: .ytmDesktopToken) == nil ? .disabled : .connected
     }
 
-    private func handle(
+    func handle(
         _ events: [PlaybackSessionTracker.Event],
         finalizedArtworkData: Data?
     ) async {
@@ -520,9 +563,9 @@ final class AppModel {
             // render duplicate rows. Submit once playback actually finishes instead.
             case .eligible(let session):
                 show(session, force: true)
-                if preferences.lastFMEnabled && allowsExternalPublishing
-                    && scrobbleExclusionReason(for: session.track) == nil
-                {
+                if let note = scrobbleHold(for: session.track) {
+                    heldScrobbles[session.id] = note
+                } else {
                     pendingScrobbleSessionIDs.insert(session.id)
                 }
             case .finalized(let session): finalize(session, artworkData: finalizedArtworkData)
@@ -533,20 +576,24 @@ final class AppModel {
 
     private func finalize(_ session: PlaybackSession, artworkData: Data?) {
         let wasApprovedAtEligibility = pendingScrobbleSessionIDs.remove(session.id) != nil
+        let heldNote = heldScrobbles.removeValue(forKey: session.id)
         var session = session
-        if session.outcome == .played, wasApprovedAtEligibility,
-            preferences.lastFMEnabled, allowsExternalPublishing
-        {
+        session.scrobbleNote = session.unscrobbledNote
+        if session.outcome == .played, let note = scrobbleHold(for: session.track) {
+            session.scrobbleNote = note
+        } else if session.outcome == .played, !wasApprovedAtEligibility {
+            session.scrobbleNote = heldNote ?? .heldWhenItQualified
+        } else if session.outcome == .played {
             let admission = queue.enqueue(session)
             switch admission {
             case .accepted, .warning:
                 // Distinguish a play that entered the scrobble queue from one
                 // that stayed local. A rejected admission must remain `.played`
                 // because there is no durable record available to retry.
-                // `outcomeLabel` folds `.queued` back into "Played", so
-                // listening history is unaffected.
                 session.outcome = .queued
-            case .duplicate, .rejected:
+            case .rejected:
+                session.scrobbleNote = .queueFull
+            case .duplicate:
                 break
             }
         }
@@ -561,6 +608,7 @@ final class AppModel {
             let earlier = recentSessions.remove(at: index)
             if session.outcome == .played, earlier.outcome == .queued || earlier.outcome == .submitted {
                 session.outcome = earlier.outcome
+                session.scrobbleNote = nil
             }
         }
         recentSessions.insert(session, at: 0)
@@ -746,10 +794,33 @@ final class AppModel {
     }
 
     func refreshScrobbleRules() {
-        guard let session = activeSession,
-            scrobbleExclusionReason(for: session.track) != nil
-        else { return }
-        pendingScrobbleSessionIDs.remove(session.id)
+        guard let session = latestSession, session.eligibility == .eligible else { return }
+        if let note = preferences.scrobbleExclusionRules.match(for: session.track) {
+            if pendingScrobbleSessionIDs.remove(session.id) != nil { heldScrobbles[session.id] = note }
+        } else if heldScrobbles[session.id]?.isExclusion == true, scrobbleHold(for: session.track) == nil {
+            // The rule that held this play is gone, so it may scrobble after all.
+            heldScrobbles[session.id] = nil
+            pendingScrobbleSessionIDs.insert(session.id)
+        }
+    }
+
+    func isExcluded(_ exclusion: ScrobbleExclusion) -> Bool {
+        preferences.scrobbleExclusions.contains { $0.normalizedKey == exclusion.normalizedKey }
+    }
+
+    func setExclusion(_ exclusion: ScrobbleExclusion, excluded: Bool) {
+        preferences.scrobbleExclusions.removeAll { $0.normalizedKey == exclusion.normalizedKey }
+        if excluded { preferences.scrobbleExclusions.append(exclusion) }
+        refreshScrobbleRules()
+    }
+
+    func setScrobbling(from platform: PlaybackPlatform, excluded: Bool) {
+        if excluded {
+            preferences.excludedScrobblePlatforms.insert(platform)
+        } else {
+            preferences.excludedScrobblePlatforms.remove(platform)
+        }
+        refreshScrobbleRules()
     }
 
     func setPlaybackProvider(_ provider: PlaybackProviderID, enabled: Bool) {
@@ -1059,11 +1130,17 @@ final class AppModel {
                     recoveryAction: .retryQueue)
             case .played:
                 CaptureStatusPresentation(
-                    status: .excluded, headline: session.track.title, explanation: "Played, but not sent to Last.fm", timestamp: session.startedAt)
+                    status: .excluded, headline: session.track.title,
+                    explanation: session.scrobbleNote.map { "Not scrobbled: \($0.explanation)" } ?? "Played, but not sent to Last.fm",
+                    timestamp: session.startedAt)
             case .skipped, .interrupted:
                 CaptureStatusPresentation(
                     status: .excluded, headline: session.track.title, explanation: "Not enough listening time to scrobble", timestamp: session.startedAt)
-            case .active, .listened:
+            case .listened:
+                CaptureStatusPresentation(
+                    status: .excluded, headline: session.track.title,
+                    explanation: session.scrobbleNote.map { "Not scrobbled: \($0.explanation)" } ?? "Not scrobbled", timestamp: session.startedAt)
+            case .active:
                 CaptureStatusPresentation(
                     status: .progressing, headline: session.track.title, explanation: "Listening activity detected", timestamp: session.startedAt)
             }
@@ -1202,6 +1279,14 @@ final class AppModel {
     }
 
     var allowsExternalPublishing: Bool { !isPrivate && !demoModeEnabled }
+
+    /// Why nothing may go to Last.fm for this track right now.
+    private func scrobbleHold(for track: TrackMetadata) -> ScrobbleNote? {
+        if demoModeEnabled { return .demo }
+        if isPrivate { return .privateMode }
+        if !preferences.lastFMEnabled { return .scrobblingOff }
+        return preferences.scrobbleExclusionRules.match(for: track)
+    }
 
     private func scrobbleExclusionReason(for track: TrackMetadata) -> String? {
         preferences.scrobbleExclusionRules.reason(for: track)
@@ -1437,6 +1522,9 @@ final class Preferences {
     var excludedScrobbleTitleTerms: String {
         didSet { defaults.set(excludedScrobbleTitleTerms, forKey: "excludedScrobbleTitleTerms") }
     }
+    var scrobbleExclusions: [ScrobbleExclusion] {
+        didSet { defaults.set(try? JSONEncoder().encode(scrobbleExclusions), forKey: "scrobbleExclusions") }
+    }
     var excludedScrobblePlatforms: Set<PlaybackPlatform> {
         didSet {
             defaults.set(excludedScrobblePlatforms.map(\.rawValue).sorted(), forKey: "excludedScrobblePlatforms")
@@ -1514,6 +1602,9 @@ final class Preferences {
         excludedScrobbleArtists = defaults.string(forKey: "excludedScrobbleArtists") ?? ""
         excludedScrobbleAlbums = defaults.string(forKey: "excludedScrobbleAlbums") ?? ""
         excludedScrobbleTitleTerms = defaults.string(forKey: "excludedScrobbleTitleTerms") ?? ""
+        scrobbleExclusions =
+            defaults.data(forKey: "scrobbleExclusions")
+            .flatMap { try? JSONDecoder().decode([ScrobbleExclusion].self, from: $0) } ?? []
         excludedScrobblePlatforms = Set(
             defaults.stringArray(forKey: "excludedScrobblePlatforms")?.compactMap(PlaybackPlatform.init(rawValue:)) ?? []
         )

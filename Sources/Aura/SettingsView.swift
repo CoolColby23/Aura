@@ -351,7 +351,7 @@ private struct LastFMSettingsSections: View {
                 }
             }
         }
-        if model.lastFMUsername.isEmpty {
+        if model.lastFMUsername.isEmpty || model.lastFMStatus == .authorizationExpired || model.lastFMApproval != .idle {
             Section {
                 SetupStep(number: 1, title: "Add your API credentials", done: model.hasStoredLastFMCredentials) {
                     SecureField("API key", text: $model.credentialDraft.lastFMAPIKey, prompt: Text("API key"))
@@ -361,12 +361,13 @@ private struct LastFMSettingsSections: View {
                         .textFieldStyle(.roundedBorder)
                         .labelsHidden()
                     HStack {
+                        Link("Get a Free API Key…", destination: LastFMApprovalStatus.apiKeyURL)
                         Button("Save Credentials") { Task { await model.saveCredentials() } }
                             .disabled(model.credentialDraft.lastFMAPIKey.isEmpty && model.credentialDraft.lastFMSecret.isEmpty)
                         Spacer()
                     }
                 }
-                SetupStep(number: 2, title: "Authorize Aura in your browser", done: model.lastFMStatus == .connecting) {
+                SetupStep(number: 2, title: "Authorize Aura in your browser", done: model.lastFMApproval == .waiting) {
                     HStack {
                         Button("Authorize in Browser") { Task { await model.beginLastFMAuthorization() } }
                             .disabled(
@@ -377,12 +378,8 @@ private struct LastFMSettingsSections: View {
                         Spacer()
                     }
                 }
-                SetupStep(number: 3, title: "Come back and finish", done: false) {
-                    HStack {
-                        Button("Complete Authorization") { Task { await model.completeLastFMAuthorization() } }
-                            .auraButton(prominent: true)
-                        Spacer()
-                    }
+                SetupStep(number: 3, title: "Aura finishes by itself", done: false) {
+                    LastFMApprovalStatus()
                 }
             } header: {
                 Text("Connect Last.fm")
@@ -396,6 +393,18 @@ private struct LastFMSettingsSections: View {
             Toggle("Show what’s playing on your profile", isOn: $preferences.sendNowPlaying)
         }
         Section {
+            ForEach(preferences.scrobbleExclusions) { exclusion in
+                LabeledContent {
+                    Button("Remove", systemImage: "minus.circle") { model.setExclusion(exclusion, excluded: false) }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Scrobble this again")
+                        .accessibilityLabel("Remove rule for \(exclusion.title ?? exclusion.artist)")
+                } label: {
+                    Text(exclusion.title ?? exclusion.artist)
+                    Text(exclusion.title == nil ? "Everything by this artist" : exclusion.artist)
+                }
+            }
             TextField(
                 "Artists",
                 text: $preferences.excludedScrobbleArtists,
@@ -420,7 +429,9 @@ private struct LastFMSettingsSections: View {
         } header: {
             Text("Never Scrobble")
         } footer: {
-            SettingsFootnote("Exclusions affect Last.fm only. Listening History and Discord are unchanged.")
+            SettingsFootnote(
+                "To add the current song or artist, use Don’t Scrobble in Now Playing’s ⋯ menu, or Control-click a play in History. These rules affect Last.fm only."
+            )
         }
         .onChange(of: preferences.excludedScrobbleArtists) { _, _ in model.refreshScrobbleRules() }
         .onChange(of: preferences.excludedScrobbleAlbums) { _, _ in model.refreshScrobbleRules() }
@@ -500,7 +511,7 @@ private struct PlaybackProviderSettingsSection: View {
             Text("Music Players")
         } footer: {
             SettingsFootnote(
-                "Aura stays with whichever player is actively playing. When several start together, the higher one wins. TIDAL is best effort: Aura can only read it through macOS Now Playing, which recent macOS versions restrict."
+                "Aura stays with whichever player is actively playing. When several start together, the higher one wins. Aura reads TIDAL through macOS Now Playing, so it sees TIDAL while that is the last app you played something in."
             )
         }
         if preferences.enabledPlaybackProviders.contains(.youtubeMusic) {

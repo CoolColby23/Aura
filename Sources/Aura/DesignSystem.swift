@@ -43,20 +43,32 @@ struct PageHeader<Accessory: View>: View {
     @ViewBuilder var accessory: Accessory
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: BrandSpacing.md) {
-            VStack(alignment: .leading, spacing: BrandSpacing.xs) {
-                Text(title)
-                    .font(BrandTypography.pageTitle)
-                    .accessibilityAddTraits(.isHeader)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        // `ViewThatFits` compares ideal widths, so the text gets a modest one: the
+        // controls move below only when the title itself would be squeezed.
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .bottom, spacing: BrandSpacing.md) {
+                titles.frame(minWidth: 200, idealWidth: 200, maxWidth: .infinity, alignment: .leading)
+                accessory
             }
-            Spacer(minLength: BrandSpacing.md)
-            accessory
+            VStack(alignment: .leading, spacing: BrandSpacing.sm) {
+                titles
+                accessory
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var titles: some View {
+        VStack(alignment: .leading, spacing: BrandSpacing.xs) {
+            Text(title)
+                .font(BrandTypography.pageTitle)
+                .accessibilityAddTraits(.isHeader)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

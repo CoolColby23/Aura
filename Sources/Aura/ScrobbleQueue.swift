@@ -129,6 +129,7 @@ final class ScrobbleQueue {
                 (record.state == .pending || record.state == .retrying), record.nextAttemptAt <= clock.now
             else { continue }
             let duplicateKey = record.duplicateKey
+            let startedAt = record.startedAt
             record.state = .retrying
             do {
                 try await client.scrobble(
@@ -136,7 +137,11 @@ final class ScrobbleQueue {
                     duration: record.duration, startedAt: record.startedAt)
                 consecutiveConnectionFailures = 0
                 onSubmitted?(duplicateKey)
-                guard let record = storedRecord(id) else { continue }
+                store.updateHistory(startedAt: startedAt, to: .submitted)
+                guard let record = storedRecord(id) else {
+                    store.save()
+                    continue
+                }
                 record.state = .submitted
                 record.lastError = nil
             } catch {
@@ -157,6 +162,7 @@ final class ScrobbleQueue {
                     if stopsDrain { break } else { continue }
                 }
                 apply(failure, to: record)
+                if record.state == .permanentlyFailed { store.updateHistory(startedAt: startedAt, to: .failed) }
                 store.save()
                 if stopsDrain { break } else { continue }
             }

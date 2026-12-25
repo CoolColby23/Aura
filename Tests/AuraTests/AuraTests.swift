@@ -827,6 +827,46 @@ struct AdditionalPlaybackPlatformTests {
 
 @Suite("Last.fm transport", .serialized)
 struct LastFMTransportTests {
+    private func approvalClient(_ store: CredentialStore, clock: any AppClock, reply: @escaping @Sendable (Int) -> String) -> LastFMClient {
+        let count = RequestCounter()
+        TestURLProtocol.handler = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(reply(count.next()).utf8))
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TestURLProtocol.self]
+        return LastFMClient(credentials: store, session: URLSession(configuration: configuration), clock: clock)
+    }
+
+    private func waitingStore() async throws -> CredentialStore {
+        let store = CredentialStore(
+            baseDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("AuraTests-\(UUID().uuidString)"))
+        try await store.set("key", for: .lastFMAPIKey)
+        try await store.set("secret", for: .lastFMSecret)
+        try await store.set("token", for: .lastFMAuthToken)
+        return store
+    }
+
+    @Test func signInFinishesOnceTheBrowserApproves() async throws {
+        let store = try await waitingStore()
+        let client = approvalClient(store, clock: JumpingClock()) { count in
+            count < 4
+                ? #"{"error":14,"message":"This token has not been authorized"}"#
+                : #"{"session":{"name":"listener","key":"session-key"}}"#
+        }
+        #expect(try await client.waitForApproval() == "listener")
+        #expect(await store.value(for: .lastFMSessionKey) == "session-key")
+        #expect(await store.value(for: .lastFMAuthToken) == nil)
+    }
+
+    @Test func signInStopsWaitingForAnAnswerThatCannotCome() async throws {
+        let store = try await waitingStore()
+        let expired = approvalClient(store, clock: JumpingClock()) { _ in #"{"error":15,"message":"This token has expired"}"# }
+        await #expect(throws: LastFMError.api(15, "This token has expired")) { try await expired.waitForApproval() }
+        let ignored = approvalClient(store, clock: JumpingClock()) { _ in #"{"error":14,"message":"Not yet"}"# }
+        await #expect(throws: LastFMError.approvalTimedOut) { try await ignored.waitForApproval(timeout: 30) }
+    }
+
     /// A test once signed in with the real account and sent it sample plays.
     @Test func testsNeverReadTheRealCredentials() async {
         #expect(CredentialStore.isTestProcess)
@@ -1913,13 +1953,12 @@ struct ListeningInsightsTests {
         store.record(session(title: "Radio", artist: "Station", startedAt: now.addingTimeInterval(-900), listened: 60, outcome: .listened))
         store.record(session(title: "Skip", artist: "Artist B", startedAt: now, listened: 10, outcome: .skipped))
         let records = try store.context.fetch(FetchDescriptor<ActivityRecord>())
-        let summary = ListeningSummary(records: records, now: now)
+        let summary = ListeningSummary(records: records)
         #expect(summary.total == 4)
         #expect(summary.played == 3)
         #expect(summary.skipped == 1)
         #expect(summary.listeningMinutes == 6)
         #expect(summary.topArtists.first == ArtistPlayCount(artist: "Artist A", plays: 2))
-        #expect(summary.dailyCounts.reduce(0) { $0 + $1.plays } == 3)
     }
 
     @Test func weeklyRecapSummarizesOnlyTheRecentSevenDays() throws {
@@ -2143,7 +2182,7 @@ struct BackupAndExtendedInsightsTests {
         store.record(session(title: "Current", startedAt: now.addingTimeInterval(-86_400), platform: .appleMusic))
         store.record(session(title: "Previous", startedAt: now.addingTimeInterval(-8 * 86_400), platform: .spotify))
         let records = try store.context.fetch(FetchDescriptor<ActivityRecord>())
-        let insights = ExtendedListeningInsights(records: records, period: .week, now: now)
+        let insights = ExtendedListeningInsights(records: records, range: .period(.week), now: now)
         #expect(insights.comparison.current.listens == 1)
         #expect(insights.comparison.previous?.listens == 1)
         #expect(insights.platformCounts == [PlatformListenCount(platform: PlaybackPlatform.appleMusic.rawValue, plays: 1)])
@@ -2154,7 +2193,7 @@ struct BackupAndExtendedInsightsTests {
         let now = Date.now
         store.record(session(title: "Current", startedAt: now.addingTimeInterval(-86_400), platform: .appleMusic))
         let records = try store.context.fetch(FetchDescriptor<ActivityRecord>())
-        let insights = ExtendedListeningInsights(records: records, period: .week, now: now)
+        let insights = ExtendedListeningInsights(records: records, range: .period(.week), now: now)
 
         #expect(insights.comparison.current.listens == 1)
         #expect(insights.comparison.previous == nil)
@@ -2453,4 +2492,22 @@ private actor ArtworkRequestRecorder {
     private var urls: [URL] = []
     func record(_ url: URL) { urls.append(url) }
     var count: Int { urls.count }
+}
+
+private final class RequestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func next() -> Int {
+        lock.withLock {
+            value += 1; return value
+        }
+    }
+}
+
+/// Sleeping moves this clock forward at once.
+private final class JumpingClock: AppClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = Date(timeIntervalSince1970: 1_000_000)
+    var now: Date { lock.withLock { value } }
+    func sleep(until deadline: Date) async throws { lock.withLock { value = max(value, deadline) } }
 }

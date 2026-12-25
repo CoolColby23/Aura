@@ -15,6 +15,16 @@
 - When Last.fm limits recent scrobbles to Pro API keys, History explains it and links to your profile, and Aura no longer marks the Last.fm connection as failed.
 - Sidebar rows no longer slide under the Private Mode control in a short window.
 
+### New
+
+- **Clear play labels.** History says whether each play was Scrobbled, is Waiting, was Not accepted, or was Not scrobbled, with a short reason. Plays that earlier versions left marked as waiting are corrected.
+- **Don't Scrobble.** Skip a song, an artist or a music app from Now Playing, History or Quick Open, and undo it in Last.fm settings.
+- **History by date.** Pick any dates, a year, or a longer period. The listening chart follows the range, by day, week, month or year.
+- **Year in review** with top artists, songs and albums, busiest day, longest streak, and a recap to copy.
+- **Last.fm sign-in finishes by itself** after you approve Aura in the browser.
+- **TIDAL works again on macOS 15.4 and later**, where Apple stopped answering Aura's old way of asking. It also survives a missed answer without ending the song.
+- Samples from Demo Mode no longer stay in History after quitting.
+
 ### Removed
 
 - The source-built iPhone companion, its CloudKit coordination, and their project, scripts and documentation. Aura is a Mac app. The code remains in Git history.

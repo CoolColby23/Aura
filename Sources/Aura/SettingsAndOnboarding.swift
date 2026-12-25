@@ -164,7 +164,7 @@ struct OnboardingView: View {
             IntroStep(
                 title: "Keep Last.fm in sync",
                 symbol: "dot.radiowaves.left.and.right",
-                text: "Add the API key and shared secret from your Last.fm API account, then authorize Aura in your browser."
+                text: "Add the API key and shared secret from your Last.fm API account, then approve Aura in your browser. Aura finishes by itself."
             ) {
                 VStack(spacing: BrandSpacing.sm) {
                     if !model.lastFMUsername.isEmpty, model.lastFMStatus != .authorizationExpired {
@@ -185,11 +185,10 @@ struct OnboardingView: View {
                                         && (model.credentialDraft.lastFMAPIKey.isEmpty
                                             || model.credentialDraft.lastFMSecret.isEmpty)
                                 )
-                            Button("Complete Authorization") { Task { await model.completeLastFMAuthorization() } }
-                                .auraButton()
-                                .disabled(model.lastFMStatus != .connecting)
+                            Link("Get a Free API Key…", destination: LastFMApprovalStatus.apiKeyURL)
                             Spacer()
                         }
+                        LastFMApprovalStatus()
                     }
                     OnboardingToggleRow(
                         symbol: "checkmark.seal",
@@ -277,7 +276,7 @@ struct OnboardingView: View {
         case .appleMusic: "Built in"
         case .spotify: "Desktop app"
         case .youtubeMusic: "Through YTMDesktop"
-        case .tidal: "Best effort"
+        case .tidal: "Desktop app"
         }
     }
 

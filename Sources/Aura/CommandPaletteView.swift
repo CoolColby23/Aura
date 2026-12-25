@@ -197,6 +197,17 @@ struct CommandPaletteView: View {
                 ) { model.retryCurrentArtwork() }
             )
         }
+        if let track = model.snapshot.track, !model.demoModeEnabled, !track.title.isEmpty, !track.artist.isEmpty {
+            let song = ScrobbleExclusion(title: track.title, artist: track.artist)
+            let isExcluded = model.isExcluded(song)
+            actions.append(
+                PaletteCommand(
+                    id: "dont-scrobble", title: isExcluded ? "Scrobble This Song Again" : "Don’t Scrobble This Song",
+                    detail: "\(track.title) by \(track.artist)", group: "Actions",
+                    symbol: isExcluded ? "checkmark.circle" : "nosign", keywords: "lastfm exclude never skip dont"
+                ) { model.setExclusion(song, excluded: !isExcluded) }
+            )
+        }
         let navigation = DashboardSection.allCases.filter { $0 != .settings }.map { section in
             PaletteCommand(
                 id: "section.\(section.rawValue)", title: section.title,

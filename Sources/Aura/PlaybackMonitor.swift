@@ -47,7 +47,7 @@ actor PlaybackMonitor: PlaybackProviding {
                 .appleMusic: ScriptedPlaybackProvider.appleMusic(),
                 .spotify: ScriptedPlaybackProvider.spotify(),
                 .youtubeMusic: YTMDesktopPlaybackProvider(credentials: credentials, clock: clock),
-                .tidal: TidalPlaybackProvider(),
+                .tidal: TidalPlaybackProvider(clock: clock),
             ]
     }
 

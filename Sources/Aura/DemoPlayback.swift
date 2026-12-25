@@ -55,3 +55,11 @@ enum DemoPlaybackSequence {
         persistentID?.hasPrefix(persistentIDPrefix) == true
     }
 }
+
+extension [ActivityRecord] {
+    /// Samples from Demo Mode belong in History only while it runs. Earlier
+    /// versions left them behind when Aura quit in the middle of a demo.
+    func withoutDemoPlays(unless demoMode: Bool) -> [ActivityRecord] {
+        demoMode ? self : filter { !DemoPlaybackSequence.contains(persistentID: $0.persistentID) }
+    }
+}
