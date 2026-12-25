@@ -272,11 +272,13 @@ private struct NowPlayingPipeline: View {
         AuraSection(title: "Where it’s going", detail: "From your player to the places you’ve chosen to share.") {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 0) {
-                    sourceStage
+                    // `ViewThatFits` compares ideal widths. Without one, a long
+                    // sentence in any stage forces the tall layout.
+                    sourceStage.frame(minWidth: 190, idealWidth: 210, maxWidth: .infinity)
                     connector
-                    discordStage
+                    discordStage.frame(minWidth: 190, idealWidth: 210, maxWidth: .infinity)
                     connector
-                    lastFMStage
+                    lastFMStage.frame(minWidth: 190, idealWidth: 210, maxWidth: .infinity)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: BrandMetrics.gridSpacing) {

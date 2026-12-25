@@ -9,7 +9,8 @@
 - Scrobbles no longer give up after repeated outages. Connection problems and refused accounts pause the whole queue, and Pending Plays says why it is waiting and how to resume it.
 - Quitting or restarting Aura mid-song, or pausing for a while, no longer loses the play or scrobbles it twice.
 - A busy or frozen music player can no longer freeze Aura, and is no longer reported as missing permission. Spotify ads are not scrobbled.
-- Much less work while music plays: views, widget and Discord update only when something changes.
+- Aura detects music as soon as it opens. Before, it waited until its window or menu had been opened once, so a login launch with the window closed recorded nothing.
+- Less work while music plays: views, widget and Discord update only when something changes, and the glow rests while you use another app.
 - Private Mode never sends track details to Apple's catalog search.
 - iPhone: Private Mode also stops now-playing updates and turns on without a network connection. Plays heard in Private Mode stay private afterwards.
 - iPhone: captured plays, plays that need review and failed plays are visible again under Listening. Background trouble is explained there instead of in repeated alerts.

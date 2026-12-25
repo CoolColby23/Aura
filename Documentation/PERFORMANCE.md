@@ -28,6 +28,24 @@ above; Instruments poll latency, launch-to-dashboard timing on more hardware,
 and the four-hour soak remain release blockers under the 1.0 gates rather than
 open budget-definition work.
 
+## 2.0.1 overhaul comparison
+
+On December 24, 2026, ad-hoc signed release builds from before and after the
+reliability overhaul ran side by side in Demo Mode on Apple silicon (macOS 27.4)
+for 36 seconds after settling, with isolated data and other work on the Mac.
+
+| Build and state | Average CPU | Memory |
+| --- | ---: | ---: |
+| Before, dashboard visible behind another app | 14.0% | 101 MiB |
+| After, dashboard visible behind another app | 2.3% | 98 MiB |
+| After, menu bar only | under 0.1% | 56 MiB |
+
+Most of the difference is the playing glow, which now rests in windows the
+person is not using. While Aura itself is the active app the glow still turns
+and costs roughly 10%. This is a short comparison, not a replacement for the
+five-minute and four-hour measurements above, and Demo Mode does not exercise
+real players.
+
 ## 1.0 release-candidate spot check
 
 On July 21, 2026, the signed 1.0.0 (1000) release build was sampled every two seconds for 24 seconds on Apple silicon after the dashboard reached a settled, idle state. CPU settled at 0.0% and memory settled between 130.2 and 130.4 MB (about 127.3 MiB). The highest startup-settling sample was 1.1% CPU and 224.6 MB. This is a diagnostic spot check only; it does not replace the five-minute state measurements or four-hour mixed-playback soak test required above.

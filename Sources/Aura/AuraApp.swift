@@ -12,6 +12,9 @@ struct AuraApp: App {
     init() {
         let opened = Self.openModel()
         _model = State(initialValue: opened)
+        // Music detection must not depend on a window: at login, Aura may run
+        // for days with only its menu-bar icon.
+        AppDelegate.startAfterLaunch = { opened.start() }
         // Quitting waits for this, so the play in progress is recorded first.
         AppDelegate.finishBeforeQuit = { await opened.finishShutdown() }
     }
@@ -184,7 +187,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         UNUserNotificationCenter.current().delegate = self
+        Self.startAfterLaunch?()
     }
+
+    static var startAfterLaunch: (() -> Void)?
 
     static var finishBeforeQuit: (() async -> Void)?
     private var isFinishing = false

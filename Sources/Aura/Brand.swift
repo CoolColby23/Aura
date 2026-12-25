@@ -276,12 +276,14 @@ extension AppTheme {
 
 /// The brand motion signature: one revolution of the sweep every 12 seconds,
 /// while and only while something is playing. Freezes in place — never hides —
-/// under Reduce Motion. Shared by the halo mark and the live artwork glow so the
+/// under Reduce Motion or in a window the person is not using, where it would
+/// only cost power. Shared by the halo mark and the live artwork glow so the
 /// two always turn together.
 struct BrandSweep<Content: View>: View {
     var isPlaying: Bool
     @ViewBuilder var content: (Angle) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
 
     /// One revolution every 12 seconds.
     static var period: TimeInterval { 12 }
@@ -292,13 +294,15 @@ struct BrandSweep<Content: View>: View {
     var body: some View {
         TimelineView(
             .animation(
-                minimumInterval: reduceMotion || !isPlaying ? 1_000_000 : Self.frameInterval,
-                paused: reduceMotion || !isPlaying
+                minimumInterval: isTurning ? Self.frameInterval : 1_000_000,
+                paused: !isTurning
             )
         ) { context in
             content(sweepAngle(at: context.date))
         }
     }
+
+    private var isTurning: Bool { isPlaying && !reduceMotion && controlActiveState != .inactive }
 
     private func sweepAngle(at date: Date) -> Angle {
         guard isPlaying, !reduceMotion else { return .zero }
