@@ -206,8 +206,11 @@ actor TidalPlaybackProvider: PlaybackProvider {
     }
 
     static func playback(from info: SystemNowPlaying, now: Date) -> PlaybackSnapshot? {
-        guard let title = info.title, !title.isEmpty else { return nil }
-        let artist = info.artist ?? ""
+        // While a song loads, TIDAL reports the name of the page it is on ("TIDAL",
+        // "Viral Hits - TIDAL") with no artist. That is not something being played.
+        guard let title = info.title, !title.isEmpty,
+            let artist = info.artist, !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
         let duration = info.duration ?? 0
         let rate = info.rate ?? 0
         let search = "\(artist) \(title)".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
