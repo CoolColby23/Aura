@@ -353,6 +353,11 @@ code {
   font-size: 13px;
 }
 
+.requirement a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* Product shot: the window sits on the aura it describes. */
 
 .shot {
@@ -830,6 +835,8 @@ section {
 .cta .requirement {
   margin-top: 16px;
   font-size: 13px;
+  max-width: 56ch;
+  line-height: 1.55;
 }
 
 .halo-cta {

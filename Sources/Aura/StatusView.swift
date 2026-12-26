@@ -67,7 +67,9 @@ struct DiagnosticsView: View {
                     ) {
                         HStack(spacing: BrandSpacing.xs) {
                             Button("Copy", systemImage: "doc.on.doc", action: model.copyVerificationReport)
+                                .accessibilityLabel("Copy verification snapshot")
                             Button("Save…", systemImage: "square.and.arrow.down", action: model.saveVerificationReport)
+                                .accessibilityLabel("Save verification snapshot")
                         }
                         .auraButton()
                     }
@@ -78,6 +80,7 @@ struct DiagnosticsView: View {
                 Button(showsTechnicalDetails ? "Hide" : "Show") {
                     withAnimation(.easeInOut(duration: 0.2)) { showsTechnicalDetails.toggle() }
                 }
+                .accessibilityLabel(showsTechnicalDetails ? "Hide technical details" : "Show technical details")
                 .auraButton()
             } content: {
                 if showsTechnicalDetails {

@@ -20,6 +20,7 @@ struct CommandPaletteView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.title3)
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 TextField("Go to a page, setting, or action", text: $query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 20, weight: .regular, design: .rounded))
@@ -35,6 +36,7 @@ struct CommandPaletteView: View {
                     }
                     .onChange(of: query) { _, _ in selectedID = nil }
                 KeyCap(text: "esc")
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, BrandSpacing.lg)
             .padding(.vertical, BrandSpacing.md)
@@ -55,6 +57,7 @@ struct CommandPaletteView: View {
                             ForEach(groups(results), id: \.name) { group in
                                 Text(group.name)
                                     .auraLabel()
+                                    .accessibilityAddTraits(.isHeader)
                                     .padding(.horizontal, BrandSpacing.sm)
                                     .padding(.top, BrandSpacing.sm)
                                     .padding(.bottom, 2)
@@ -122,7 +125,8 @@ struct CommandPaletteView: View {
         }
         .buttonStyle(.plain)
         .onHover { if $0 { selectedID = command.id } }
-        .accessibilityHint(selected ? "\(command.detail). Press Return to run." : command.detail)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint(selected ? "Press Return to run." : "")
     }
 
     private func hint(keys: String, label: String) -> some View {
@@ -145,6 +149,8 @@ struct CommandPaletteView: View {
         let next = min(max(index + offset, 0), results.count - 1)
         selectedID = results[next].id
         scrollTarget = results[next].id
+        // Typing stays in the search field, so nothing else says what the arrows picked.
+        AccessibilityNotification.Announcement(results[next].title).post()
     }
 
     private struct ResultGroup {

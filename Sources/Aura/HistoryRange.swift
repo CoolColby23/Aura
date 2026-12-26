@@ -138,6 +138,16 @@ struct ListeningTimeline: Equatable {
         }
     }
 
+    /// The full date a bar stands for, for people who hear the chart instead of seeing it.
+    func spokenDate(_ start: Date) -> String {
+        switch unit {
+        case .day: start.formatted(.dateTime.weekday(.wide).month(.wide).day())
+        case .weekOfYear: "Week of \(start.formatted(.dateTime.month(.wide).day()))"
+        case .month: start.formatted(.dateTime.month(.wide).year())
+        default: start.formatted(.dateTime.year())
+        }
+    }
+
     /// Few enough labels that they never collide in a narrow window.
     var labelFormat: Date.FormatStyle {
         switch unit {

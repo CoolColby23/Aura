@@ -599,7 +599,7 @@ private struct PipelineStage<Content: View>: View {
         }
         .buttonStyle(.plain)
         .help("\(role): show details")
-        .accessibilityLabel("\(role), \(name)")
+        .accessibilityLabel(role == name ? role : "\(role), \(name)")
         .accessibilityValue(statusTitle)
         .popover(isPresented: $isOpen, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {

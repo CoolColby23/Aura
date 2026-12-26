@@ -7,6 +7,7 @@ import SwiftUI
 struct MenuBarControlCenterView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
     @Query(Self.newest) private var newestPlays: [ActivityRecord]
     @State private var lastCover: NSImage?
 
@@ -32,6 +33,12 @@ struct MenuBarControlCenterView: View {
         .frame(width: 340)
         .fixedSize(horizontal: false, vertical: true)
         .modifier(CoverLitPage(cover: model.snapshot.track == nil ? lastCover : model.artworkImage))
+        // A menu bar window does not close on Escape by itself.
+        .background {
+            Button("Close") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .hidden()
+        }
         .task { model.start() }
     }
 
@@ -131,12 +138,14 @@ private struct MenuBarNowPlaying: View {
             HStack(spacing: BrandSpacing.md) {
                 if let track = model.snapshot.track {
                     ArtworkView(image: model.artworkImage, size: 96, isPlaying: model.snapshot.state == .playing)
+                        .accessibilityHidden(true)
                         .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
                     words(
                         label: model.snapshot.state == .playing ? track.platform.rawValue : "Paused",
                         title: track.title, artist: track.artist)
                 } else if let lastPlay {
                     StoredCover(play: lastPlay, size: 96, onLoad: onLastCover)
+                        .accessibilityHidden(true)
                         .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
                     words(
                         label: "Played \(lastPlay.startedAt.formatted(.relative(presentation: .named)))",
