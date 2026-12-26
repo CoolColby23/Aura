@@ -32,18 +32,30 @@ struct ClosureAppClock: AppClock {
 }
 
 enum IntegrationPolicy {
-    static let playingPollInterval: TimeInterval = 1
-    static let idlePollInterval: TimeInterval = 2
+    static let playingPollInterval: TimeInterval = 3
+    static let idlePollInterval: TimeInterval = 5
+    static let playerEventFollowUpInterval: TimeInterval = 1
     static let youtubePollInterval: TimeInterval = 5
+    /// Each reading starts a short-lived helper, so positions in between are worked out.
+    static let tidalReadInterval: TimeInterval = 5
+    static let lastFMApprovalInterval: TimeInterval = 3
+    static let lastFMApprovalTimeout: TimeInterval = 600
     static let providerHealthRefreshInterval: TimeInterval = 15
     static let scrobbleWorkerInterval: TimeInterval = 30
     static let scrobbleRetryMaximum: TimeInterval = 3_600
+    static let metricsPublishInterval: TimeInterval = 10
+    static let checkpointInterval: TimeInterval = 15
+    static let connectionPauseMaximum: TimeInterval = 300
+    /// Roughly forty minutes of failed attempts, long enough to outlast a commute
+    /// or a short outage before mentioning it.
+    static let stuckScrobbleAttempts = 8
     static let lastFMTimeout: TimeInterval = 20
     static let artworkTimeout: TimeInterval = 8
     static let artworkDownloadLimit = 12_000_000
     static let artworkMemoryEntries = 12
     static let artworkDiskEntries = 40
-    static let activityRecordLimit = 5_000
+    /// Newest plays that keep a cover. History itself has no count limit.
+    static let historyArtworkRecordLimit = 5_000
     static let diagnosticRecordLimit = 1_000
     static let healthEventLimit = 200
     static let permanentQueueWarning = 400
@@ -74,6 +86,8 @@ enum ProviderHealth: Sendable, Equatable {
     case available
     case inactive
     case permissionRequired
+    /// A brief failure to answer. The current play is kept on hold, not ended.
+    case notResponding
     case unavailable(String)
 }
 
@@ -132,11 +146,13 @@ actor PlaybackCoordinator {
             return selected
         }
 
-        activeProvider = nil
+        // A quiet moment from the active player is not proof that playback ended.
+        let unresolved = byProvider.values.contains { $0.health == .notResponding && $0.provider == activeProvider }
+        if !unresolved { activeProvider = nil }
         let permissionBlocked = ordered.contains { $0.health == .permissionRequired }
         return PlaybackSnapshot(
             track: nil, state: .stopped, position: 0, observedAt: now,
-            confidence: permissionBlocked ? .low : .high
+            confidence: permissionBlocked || unresolved ? .low : .high
         )
     }
 
@@ -176,6 +192,19 @@ enum IntegrationID: String, Codable, CaseIterable, Sendable, Identifiable {
 
 enum IntegrationState: String, Codable, Sendable {
     case disabled, inactive, connecting, connected, offline, permissionRequired, authorizationExpired, failed
+
+    var title: String {
+        switch self {
+        case .disabled: "Off"
+        case .inactive: "Ready"
+        case .connecting: "Connecting"
+        case .connected: "Connected"
+        case .offline: "Offline"
+        case .permissionRequired: "Needs permission"
+        case .authorizationExpired: "Needs reconnecting"
+        case .failed: "Needs attention"
+        }
+    }
 }
 
 enum RecoveryAction: String, Codable, Sendable {

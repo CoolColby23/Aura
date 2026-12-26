@@ -1,5 +1,6 @@
 import AppKit
 import AuraCore
+import Darwin
 import Foundation
 import SwiftData
 import SwiftUI
@@ -59,6 +60,41 @@ struct PlaybackSessionTests {
 
         #expect(await tracker.active?.accumulatedPlayTime == 60)
         #expect(await tracker.active?.eligibility == .eligible)
+    }
+
+    @Test func startingAfterThresholdEmitsEligibilityForSubmission() async {
+        let tracker = PlaybackSessionTracker()
+        let events = await tracker.ingest(
+            .init(
+                track: track, state: .playing, position: 60,
+                observedAt: Date(timeIntervalSince1970: 1_000), confidence: .high))
+        #expect(events.count == 2)
+        #expect(events.contains { if case .started = $0 { true } else { false } })
+        #expect(events.contains { if case .eligible = $0 { true } else { false } })
+    }
+
+    @Test func repeatOneFinalizesAndStartsANewPlay() async throws {
+        let tracker = PlaybackSessionTracker()
+        let start = Date(timeIntervalSince1970: 1_000)
+        _ = await tracker.ingest(.init(track: track, state: .playing, position: 98, observedAt: start, confidence: .high))
+        let original = try #require(await tracker.active)
+        let events = await tracker.ingest(
+            .init(track: track, state: .playing, position: 1, observedAt: start.addingTimeInterval(3), confidence: .high))
+        #expect(events.contains { if case .finalized(let session) = $0 { session.id == original.id && session.outcome == .played } else { false } })
+        #expect(events.contains { if case .started(let session) = $0 { session.id != original.id } else { false } })
+        #expect(await tracker.active?.accumulatedPlayTime == 1)
+        #expect(await tracker.active?.eligibility == .listening)
+    }
+
+    @Test func backwardSeekInMiddleDoesNotCreateARepeat() async throws {
+        let tracker = PlaybackSessionTracker()
+        let start = Date(timeIntervalSince1970: 1_000)
+        _ = await tracker.ingest(.init(track: track, state: .playing, position: 60, observedAt: start, confidence: .high))
+        let original = try #require(await tracker.active)
+        let events = await tracker.ingest(
+            .init(track: track, state: .playing, position: 1, observedAt: start.addingTimeInterval(2), confidence: .high))
+        #expect(!events.contains { if case .finalized = $0 { true } else { false } })
+        #expect(await tracker.active?.id == original.id)
     }
 
     @Test func eligibleTrackRemainsActiveUntilPlaybackStops() async {
@@ -344,6 +380,90 @@ struct ArtworkTests {
         #expect(ArtworkService.directPublicArtworkURL(for: track) == artworkURL)
     }
 
+    @Test(arguments: [404, 200])
+    func brokenPlayerCoverFallsBackToCatalogForAppAndDiscord(playerStatus: Int) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let image = try #require(Self.imageData())
+        let playerURL = try #require(URL(string: "https://player.example/expired.jpg"))
+        let coverURL = try #require(URL(string: "https://catalog.example/600x600bb.jpg"))
+        let track = TrackMetadata(
+            identity: .init(persistentID: "expired-cover"), title: "Track", artist: "Artist",
+            album: "Album", duration: 180, source: .localFile, appleMusicURL: nil,
+            artworkReference: .remote(playerURL), platform: .spotify
+        )
+        let requests = ArtworkRequestRecorder()
+        let service = ArtworkService(
+            directory: directory,
+            fetch: { request in
+                let url = try #require(request.url)
+                await requests.record(url)
+                if url == playerURL {
+                    return (Data(), try #require(HTTPURLResponse(url: url, statusCode: playerStatus, httpVersion: nil, headerFields: nil)))
+                }
+                if url.host == "itunes.apple.com" {
+                    let payload = Data(
+                        #"{"results":[{"trackName":"Track","artistName":"Artist","collectionName":"Album","artworkUrl100":"https://catalog.example/100x100bb.jpg"}]}"#
+                            .utf8)
+                    return (payload, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+                }
+                #expect(url == coverURL)
+                return (image, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            })
+        let result = await service.artworkResult(for: track)
+        #expect(result?.data == image)
+        #expect(result?.source == .appleCatalog)
+        #expect(await service.publicArtworkURL(for: track) == coverURL)
+        #expect(await requests.count == 3)
+        #expect(await service.artworkResult(for: track)?.source == .memoryCache)
+        #expect(await requests.count == 3)
+        await service.invalidateArtwork(for: track.identity)
+        #expect(await service.publicArtworkURL(for: track) == playerURL)
+
+        let brokenCatalog = ArtworkService(
+            directory: directory.appendingPathComponent("broken"),
+            fetch: { request in
+                let url = try #require(request.url)
+                let body =
+                    url.host == "itunes.apple.com"
+                    ? Data(
+                        #"{"results":[{"trackName":"Track","artistName":"Artist","collectionName":"Album","artworkUrl100":"https://catalog.example/100x100bb.jpg"}]}"#
+                            .utf8)
+                    : Data("invalid image".utf8)
+                return (body, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            })
+        #expect(await brokenCatalog.artworkResult(for: track) == nil)
+        #expect(await brokenCatalog.publicArtworkURL(for: track) == nil)
+    }
+
+    @Test func catalogMissIsRetriedOnlyAfterCooldownOrInvalidation() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let requests = ArtworkRequestRecorder()
+        let clock = ImmediateTestClock(now: Date(timeIntervalSince1970: 1_000))
+        let track = TrackMetadata(
+            identity: .init(persistentID: "missing-cover"), title: "Track", artist: "Artist",
+            album: nil, duration: 180, source: .localFile, appleMusicURL: nil,
+            artworkReference: nil, platform: .spotify
+        )
+        let service = ArtworkService(
+            directory: directory, clock: clock,
+            fetch: { request in
+                let url = try #require(request.url)
+                await requests.record(url)
+                return (Data(#"{"results":[]}"#.utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            })
+        #expect(await service.artworkResult(for: track) == nil)
+        #expect(await service.publicArtworkURL(for: track) == nil)
+        #expect(await requests.count == 1)
+        clock.advance(by: 301)
+        #expect(await service.publicArtworkURL(for: track) == nil)
+        #expect(await requests.count == 2)
+        await service.invalidatePublicArtworkLookup(for: track.identity)
+        #expect(await service.publicArtworkURL(for: track) == nil)
+        #expect(await requests.count == 3)
+    }
+
     @Test func insecureRemoteArtworkIsUpgradedToHTTPSForDiscord() throws {
         let artworkURL = try #require(URL(string: "http://example.com/cover.jpg"))
         let track = TrackMetadata(
@@ -412,6 +532,43 @@ struct DiscordPresenceTests {
         let client = DiscordPresenceClient(applicationID: "test", runtimeRoots: [directory.path])
 
         #expect(!(await client.probeAvailability()))
+    }
+
+    @Test func staleSocketDoesNotHideALiveDiscordSlot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data("stale".utf8).write(to: directory.appendingPathComponent("discord-ipc-0"))
+        let path = directory.appendingPathComponent("discord-ipc-1").path
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        #expect(fd >= 0)
+        defer { Darwin.close(fd) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let pathCapacity = MemoryLayout.size(ofValue: address.sun_path)
+        withUnsafeMutablePointer(to: &address.sun_path.0) { destination in
+            path.withCString { source in _ = Darwin.strncpy(destination, source, pathCapacity) }
+        }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        #expect(bound == 0)
+        #expect(Darwin.listen(fd, 1) == 0)
+        let client = DiscordPresenceClient(applicationID: "test", runtimeRoots: [directory.path])
+        #expect(await client.probeAvailability())
+        #expect(await client.socketPath == path)
+        let accepted = Darwin.accept(fd, nil, nil)
+        #expect(accepted >= 0)
+        defer { Darwin.close(accepted) }
+        // A second idle probe must reuse the accepted connection.
+        _ = Darwin.fcntl(fd, F_SETFL, O_NONBLOCK)
+        #expect(await client.probeAvailability())
+        let unexpected = Darwin.accept(fd, nil, nil)
+        #expect(unexpected == -1)
+        if unexpected >= 0 { Darwin.close(unexpected) }
+        await client.disconnect()
     }
 
     @Test func externalArtworkURLIsSentAsLargeImage() throws {
@@ -670,6 +827,61 @@ struct AdditionalPlaybackPlatformTests {
 
 @Suite("Last.fm transport", .serialized)
 struct LastFMTransportTests {
+    private func approvalClient(_ store: CredentialStore, clock: any AppClock, reply: @escaping @Sendable (Int) -> String) -> LastFMClient {
+        let count = RequestCounter()
+        TestURLProtocol.handler = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(reply(count.next()).utf8))
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TestURLProtocol.self]
+        return LastFMClient(credentials: store, session: URLSession(configuration: configuration), clock: clock)
+    }
+
+    private func waitingStore() async throws -> CredentialStore {
+        let store = CredentialStore(
+            baseDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("AuraTests-\(UUID().uuidString)"))
+        try await store.set("key", for: .lastFMAPIKey)
+        try await store.set("secret", for: .lastFMSecret)
+        try await store.set("token", for: .lastFMAuthToken)
+        return store
+    }
+
+    @Test func signInFinishesOnceTheBrowserApproves() async throws {
+        let store = try await waitingStore()
+        let client = approvalClient(store, clock: JumpingClock()) { count in
+            count < 4
+                ? #"{"error":14,"message":"This token has not been authorized"}"#
+                : #"{"session":{"name":"listener","key":"session-key"}}"#
+        }
+        #expect(try await client.waitForApproval() == "listener")
+        #expect(await store.value(for: .lastFMSessionKey) == "session-key")
+        #expect(await store.value(for: .lastFMAuthToken) == nil)
+    }
+
+    @Test func signInStopsWaitingForAnAnswerThatCannotCome() async throws {
+        let store = try await waitingStore()
+        let expired = approvalClient(store, clock: JumpingClock()) { _ in #"{"error":15,"message":"This token has expired"}"# }
+        await #expect(throws: LastFMError.api(15, "This token has expired")) { try await expired.waitForApproval() }
+        let ignored = approvalClient(store, clock: JumpingClock()) { _ in #"{"error":14,"message":"Not yet"}"# }
+        await #expect(throws: LastFMError.approvalTimedOut) { try await ignored.waitForApproval(timeout: 30) }
+    }
+
+    /// A test once signed in with the real account and sent it sample plays.
+    @Test func testsNeverReadTheRealCredentials() async {
+        #expect(CredentialStore.isTestProcess)
+        #expect(CredentialStore.defaultDirectory.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+        let store = CredentialStore()
+        for credential in Credential.allCases { #expect(await store.value(for: credential) == nil) }
+    }
+
+    @Test func aProOnlyRequestIsNotAnAccountProblem() {
+        let message = "Pro Required - The owner of this API key must have an active Pro subscription to call this method"
+        #expect(LastFMError.api(0, message).requiresProSubscription)
+        #expect(!LastFMError.api(9, "Invalid session key").requiresProSubscription)
+        #expect(!LastFMError.transport("Offline").requiresProSubscription)
+    }
+
     @Test func beginningAuthorizationDoesNotReplaceExistingSession() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -715,6 +927,109 @@ struct LastFMTransportTests {
         #expect(body.contains("timestamp=1000"))
         #expect(body.contains("sk=session"))
         #expect(body.contains("api_sig="))
+    }
+
+    /// Last.fm sends API errors with HTTP 403 and a JSON body. Treating those as
+    /// an outage hid expired sessions behind endless retries.
+    @Test(arguments: [403, 200])
+    func apiErrorsAreRecognizedWhateverTheHTTPStatus(status: Int) async throws {
+        let client = try await connectedClient(status: status, body: #"{"error":9,"message":"Invalid session key"}"#)
+        await #expect(throws: LastFMError.api(9, "Invalid session key")) {
+            try await client.scrobble(title: "Track", artist: "Artist", album: nil, duration: 180, startedAt: .now)
+        }
+    }
+
+    @Test func serverOutagesAreConnectionProblemsRatherThanRefusals() async throws {
+        let client = try await connectedClient(status: 503, body: "<html>unavailable</html>")
+        do {
+            try await client.scrobble(title: "Track", artist: "Artist", album: nil, duration: 180, startedAt: .now)
+            Issue.record("Expected an outage error")
+        } catch let error as LastFMError {
+            #expect(error.isConnectionIssue)
+            #expect(!error.isAccountIssue)
+        }
+    }
+
+    private func connectedClient(status: Int, body: String) async throws -> LastFMClient {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = CredentialStore(baseDirectory: directory)
+        try await store.set("key", for: .lastFMAPIKey)
+        try await store.set("secret", for: .lastFMSecret)
+        try await store.set("session", for: .lastFMSessionKey)
+        TestURLProtocol.handler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TestURLProtocol.self]
+        return LastFMClient(credentials: store, session: URLSession(configuration: configuration))
+    }
+
+    @Test(arguments: ["180", "86400", "inf", "nan", "-1", "invalid"])
+    func rateLimitPreservesBoundedServerRetryDelay(header: String) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CredentialStore(baseDirectory: directory)
+        try await store.set("key", for: .lastFMAPIKey)
+        try await store.set("secret", for: .lastFMSecret)
+        try await store.set("session", for: .lastFMSessionKey)
+        TestURLProtocol.handler = { request in
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 429, httpVersion: nil,
+                headerFields: ["Retry-After": header]
+            )!
+            return (response, Data())
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TestURLProtocol.self]
+        let client = LastFMClient(credentials: store, session: URLSession(configuration: configuration))
+        do {
+            try await client.scrobble(title: "Track", artist: "Artist", album: nil, duration: 180, startedAt: .now)
+            Issue.record("Expected the rate limit to defer the scrobble")
+        } catch LastFMError.retryLater(_, let delay) {
+            #expect(delay == (["180": 180.0, "86400": 300, "-1": 5][header] ?? 30))
+        }
+    }
+
+    @Test func youtubeFailureDoesNotKeepOldTrackPlaying() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let credentials = CredentialStore(baseDirectory: directory)
+        try await credentials.set("token", for: .ytmDesktopToken)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TestURLProtocol.self]
+        let clock = ImmediateTestClock(now: Date(timeIntervalSince1970: 1_000))
+        let provider = YTMDesktopPlaybackProvider(
+            credentials: credentials, client: YTMDesktopClient(session: URLSession(configuration: configuration)), clock: clock
+        )
+        TestURLProtocol.handler = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let body = #"{"player":{"trackState":1,"videoProgress":10},"video":{"author":"Artist","title":"Track","durationSeconds":180,"id":"abc"}}"#
+            return (response, Data(body.utf8))
+        }
+        #expect(await provider.snapshot().playback?.track?.title == "Track")
+        clock.advance(by: 6)
+        TestURLProtocol.handler = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
+            return (response, Data())
+        }
+        let failed = await provider.snapshot()
+        #expect(failed.playback == nil)
+        if case .unavailable = failed.health {} else { Issue.record("Expected provider failure") }
+        for _ in 0..<3 {
+            clock.advance(by: 0.1)
+            let cachedFailure = await provider.snapshot()
+            #expect(cachedFailure.playback == nil)
+            #expect(cachedFailure.health == failed.health)
+        }
+        clock.advance(by: 6)
+        TestURLProtocol.handler = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let body = #"{"player":{"trackState":1,"videoProgress":20},"video":{"author":"Artist","title":"Recovered","durationSeconds":180,"id":"def"}}"#
+            return (response, Data(body.utf8))
+        }
+        let recovered = await provider.snapshot()
+        #expect(recovered.health == .available)
+        #expect(recovered.playback?.track?.title == "Recovered")
     }
 
     @Test func radioScrobbleOmitsUnknownDurationAndMarksTrackAsNotChosen() {
@@ -789,7 +1104,7 @@ private final class TestURLProtocol: URLProtocol, @unchecked Sendable {
 @Suite("Preferences and notifications")
 struct PreferencesAndNotificationTests {
     @Test func captureConfidencePrioritizesPrivacyPermissionAndProgress() throws {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -825,7 +1140,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func enabledIntegrationsStartInHonestIdleStates() throws {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set(true, forKey: "discordEnabled")
@@ -840,7 +1155,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func preferencesPersistAndRemainObservableState() {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -886,7 +1201,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func discordProfilesCaptureApplyAndPersist() throws {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -925,7 +1240,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func providerOrderRepairsDuplicatesAndMissingPlayers() {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set(["spotify", "spotify", "tidal"], forKey: "playbackProviderOrder")
@@ -936,7 +1251,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func privateModeIntentActionsPreserveNoStaleExpiration() {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -963,7 +1278,7 @@ struct PreferencesAndNotificationTests {
     }
 
     @Test func timedPrivacyExpiresWithoutAViewRead() async throws {
-        let name = "AuraTests.\(UUID())"
+        let name = temporarySuite("AuraTests.\(UUID())")
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = Preferences(defaults: defaults)
@@ -1059,6 +1374,21 @@ struct SecurityTests {
         #expect(await reloaded.value(for: .lastFMSecret) == "secret-value")
         let attributes = try FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent("credentials.json").path)
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
+
+    @Test func failedCredentialWriteDoesNotChangeInMemoryValue() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CredentialStore(baseDirectory: directory)
+        try await store.set("original", for: .lastFMSecret)
+        try FileManager.default.removeItem(at: directory)
+        try Data("blocked".utf8).write(to: directory)
+        do {
+            try await store.set("new", for: .lastFMSecret)
+            Issue.record("Expected credential persistence to fail")
+        } catch {
+            #expect(await store.value(for: .lastFMSecret) == "original")
+        }
     }
 
     @Test func credentialsMigrateFromTheRenamedPresenceFMDirectory() async throws {
@@ -1411,14 +1741,21 @@ struct PersistenceAndQueueTests {
         #expect(queue.retryDate(attempts: 99, from: start).timeIntervalSince(start) == 3_600)
     }
 
-    @Test func expiredAuthorizationBecomesPermanentFailure() async throws {
+    @Test func expiredAuthorizationHoldsPlaysUntilTheAccountIsReconnected() async throws {
         let store = try PersistenceStore(inMemory: true)
         store.enqueue(session())
         let queue = ScrobbleQueue(store: store, client: FailingSubmitter(error: .api(9, "Invalid session")))
+        var issues: [LastFMError] = []
+        queue.onConnectionIssue = { issues.append($0) }
+        await queue.process()
         await queue.process()
         let record = try #require(store.context.fetch(FetchDescriptor<ScrobbleRecord>()).first)
-        #expect(record.state == .permanentlyFailed)
-        #expect(record.attempts == 1)
+        #expect(record.state == .pending)
+        #expect(record.attempts == 0)
+        #expect(issues == [.api(9, "Invalid session")])
+        #expect(queue.isWaitingForAccount)
+        queue.resume()
+        #expect(!queue.isWaitingForAccount)
     }
 
     @Test func dailyScrobbleLimitStaysQueuedUntilTheLimitCanClear() async throws {
@@ -1616,13 +1953,12 @@ struct ListeningInsightsTests {
         store.record(session(title: "Radio", artist: "Station", startedAt: now.addingTimeInterval(-900), listened: 60, outcome: .listened))
         store.record(session(title: "Skip", artist: "Artist B", startedAt: now, listened: 10, outcome: .skipped))
         let records = try store.context.fetch(FetchDescriptor<ActivityRecord>())
-        let summary = ListeningSummary(records: records, now: now)
+        let summary = ListeningSummary(records: records)
         #expect(summary.total == 4)
         #expect(summary.played == 3)
         #expect(summary.skipped == 1)
         #expect(summary.listeningMinutes == 6)
         #expect(summary.topArtists.first == ArtistPlayCount(artist: "Artist A", plays: 2))
-        #expect(summary.dailyCounts.reduce(0) { $0 + $1.plays } == 3)
     }
 
     @Test func weeklyRecapSummarizesOnlyTheRecentSevenDays() throws {
@@ -1806,7 +2142,7 @@ struct PlaybackCoordinationTests {
 struct BackupAndExtendedInsightsTests {
     @Test func backupRoundTripRestoresDataAndExcludesSecrets() throws {
         let source = try PersistenceStore(inMemory: true)
-        let sourceDefaults = UserDefaults(suiteName: UUID().uuidString)!
+        let sourceDefaults = UserDefaults(suiteName: temporarySuite(UUID().uuidString))!
         let preferences = Preferences(defaults: sourceDefaults)
         preferences.discordActivityName = "Tunes with {artist}"
         preferences.discordPresenceProfiles = [
@@ -1827,7 +2163,7 @@ struct BackupAndExtendedInsightsTests {
 
         let decoded = try BackupService.decode(data)
         let target = try PersistenceStore(inMemory: true)
-        let targetPreferences = Preferences(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let targetPreferences = Preferences(defaults: UserDefaults(suiteName: temporarySuite(UUID().uuidString))!)
         try BackupService.restore(decoded, store: target, preferences: targetPreferences)
         let restored = try #require(target.context.fetch(FetchDescriptor<ActivityRecord>()).first)
         #expect(restored.title == value.track.title)
@@ -1846,7 +2182,7 @@ struct BackupAndExtendedInsightsTests {
         store.record(session(title: "Current", startedAt: now.addingTimeInterval(-86_400), platform: .appleMusic))
         store.record(session(title: "Previous", startedAt: now.addingTimeInterval(-8 * 86_400), platform: .spotify))
         let records = try store.context.fetch(FetchDescriptor<ActivityRecord>())
-        let insights = ExtendedListeningInsights(records: records, period: .week, now: now)
+        let insights = ExtendedListeningInsights(records: records, range: .period(.week), now: now)
         #expect(insights.comparison.current.listens == 1)
         #expect(insights.comparison.previous?.listens == 1)
         #expect(insights.platformCounts == [PlatformListenCount(platform: PlaybackPlatform.appleMusic.rawValue, plays: 1)])
@@ -1857,7 +2193,7 @@ struct BackupAndExtendedInsightsTests {
         let now = Date.now
         store.record(session(title: "Current", startedAt: now.addingTimeInterval(-86_400), platform: .appleMusic))
         let records = try store.context.fetch(FetchDescriptor<ActivityRecord>())
-        let insights = ExtendedListeningInsights(records: records, period: .week, now: now)
+        let insights = ExtendedListeningInsights(records: records, range: .period(.week), now: now)
 
         #expect(insights.comparison.current.listens == 1)
         #expect(insights.comparison.previous == nil)
@@ -2101,7 +2437,7 @@ struct DemoPlaybackTests {
 
     @MainActor
     @Test func launchModeSkipsOnboardingWithoutPersistingCompletion() throws {
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let defaults = UserDefaults(suiteName: temporarySuite(UUID().uuidString))!
         let preferences = Preferences(defaults: defaults)
         let store = try PersistenceStore(inMemory: true)
         let model = AppModel(
@@ -2150,4 +2486,28 @@ private final class ImmediateTestClock: AppClock, @unchecked Sendable {
     var now: Date { lock.withLock { value } }
     func sleep(until deadline: Date) async throws { lock.withLock { value = max(value, deadline) } }
     func advance(by interval: TimeInterval) { lock.withLock { value = value.addingTimeInterval(interval) } }
+}
+
+private actor ArtworkRequestRecorder {
+    private var urls: [URL] = []
+    func record(_ url: URL) { urls.append(url) }
+    var count: Int { urls.count }
+}
+
+private final class RequestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func next() -> Int {
+        lock.withLock {
+            value += 1; return value
+        }
+    }
+}
+
+/// Sleeping moves this clock forward at once.
+private final class JumpingClock: AppClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = Date(timeIntervalSince1970: 1_000_000)
+    var now: Date { lock.withLock { value } }
+    func sleep(until deadline: Date) async throws { lock.withLock { value = max(value, deadline) } }
 }

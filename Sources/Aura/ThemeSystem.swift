@@ -74,6 +74,16 @@ struct AppTheme: Identifiable, Hashable {
             ? .white : .black
     }
 
+    /// The accent, darkened until the white label of a system button reads on it.
+    /// Cover colors can be nearly white.
+    var fillUnderWhite: Color {
+        var fill = primaryColor
+        for _ in 0..<16 where Color.white.contrastRatio(with: fill) < 4.5 {
+            fill = fill.mixed(with: .black, amount: 0.1)
+        }
+        return fill
+    }
+
     static let defaultID = "aura"
     static let presets: [AppTheme] = [
         .init(

@@ -48,11 +48,9 @@ answers "what is happening to the song playing right now?". The two are
 separate vocabularies and must not be mixed.
 
 `CaptureStatusPresentation` in `AuraCore` is the source of truth for
-capture wording, symbols, and tone. Both apps read `status.title`,
-`status.symbol`, and `action.buttonTitle` from it; each app maps only
-`status.tone` onto its own palette. Neither app may restate these in a local
-`switch` — that is how the same action came to read "Retry Queue" on iPhone and
-"Review Queue" on the Mac.
+capture wording, symbols, and tone. Views read `status.title`, `status.symbol`,
+and `action.buttonTitle` from it and map only `status.tone` onto the palette. They
+must not restate these in a local `switch`.
 
 | Status | Pill title | Tone | Meaning |
 | --- | --- | --- | --- |
@@ -64,22 +62,17 @@ capture wording, symbols, and tone. Both apps read `status.title`,
 | `privateMode` | Private Mode | paused | Detected but deliberately not shared. |
 | `needsAttention` | Needs attention | critical | Stalled until the person acts. |
 
-Tone carries the judgment so palettes stay app-local. `critical` is the only
+Tone carries the judgment; the palette stays in the view layer. `critical` is the only
 tone that means a person must intervene; `status.needsPersonAction` is derived
 from it rather than listed separately.
 
 ### Capture recovery actions
 
-| Action | Button title | macOS | iOS |
-| --- | --- | --- | --- |
-| `grantPlaybackPermission` | Grant Permission | Automation settings | Prompts for Music access |
-| `reconnectLastFM` | Reconnect Last.fm | Settings → Integrations | Last.fm authorization |
-| `retryQueue` | Review Queue | Opens Pending Plays | Drains the local queue |
-| `recheckNow` | Check Again | Refreshes integrations | Re-scans recently played music |
-| `disablePrivateMode` | End Private Mode | Ends Private Mode | Ends Private Mode |
-| `openSettings` | Open Settings | Settings → Integrations | Opens iOS Settings for the app |
-
-`recheckNow` exists so "re-scan now" is not expressed as `openSettings`. Offer
-`openSettings` on iOS only where the fix genuinely lives in iOS Settings — for
-example once Music access has been denied, since `MusicAuthorization.request()`
-will not prompt again.
+| Action | Button title | Result |
+| --- | --- | --- |
+| `grantPlaybackPermission` | Grant Permission | Automation settings |
+| `reconnectLastFM` | Reconnect Last.fm | Settings → Integrations |
+| `retryQueue` | Review Queue | Opens Pending Plays |
+| `recheckNow` | Check Again | Refreshes integrations |
+| `disablePrivateMode` | End Private Mode | Ends Private Mode |
+| `openSettings` | Open Settings | Settings → Integrations |

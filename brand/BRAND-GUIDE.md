@@ -74,8 +74,8 @@ listings, mail, and feed readers:
 | `app-icon-1024.png` | 1024 × 1024 |
 | `touch-icon.png` | 1024 × 1024 |
 
-The app bundle ships no raster brand art. Both apps and the widget draw the halo
-natively — `BrandMark`, `CompanionBrandMark`, `WidgetBrandMark` — from the same
+The app bundle ships no raster brand art. The app and the widget draw the halo
+natively — `BrandMark` and `WidgetBrandMark` — from the same
 proportions as `aura-symbol.svg`, which is why the mark stays crisp at every size and
 why the exports above are deliverables rather than resources.
 
@@ -142,25 +142,20 @@ Always pair a status color with text or an icon. Never encode state in color alo
 
 This is where "modern" actually lives, more than in the palette.
 
-- **Surfaces are materials, not fills.** Cards, popovers, and the menu-bar panel use
-  system materials (`.regularMaterial` / `.thinMaterial`) over the canvas so content
-  behind them contributes depth. Reserve opaque fills for surfaces that must stay
-  legible over arbitrary album artwork.
-- **Separation comes from light, not lines.** Prefer a soft ambient glow or a material
-  step over a hairline border. Where a hairline is unavoidable, use white at 8% on dark
-  and black at 6% on light.
+- **The cover is the brightest thing on the page.** Now Playing, History and the menu-bar
+  panel take their light and accent from the album cover. Surfaces are a faint, flat fill
+  that lets that color through, without outlines or glows.
+- **Separation comes from space first.** Where a hairline is unavoidable, use white at 8%
+  on dark and black at 6% on light.
 - **Corner radii are generous and continuous.** Always use `.continuous` rounding —
   never the `.circular` default that SwiftUI and CSS both hand you: 6 / 8 / 12 / 18 /
   26 / 34 / 44. Nothing card-sized or larger is squarer than 12; 6 and 8 exist only for
   key caps, chips, artwork thumbnails, and selection pills.
-- **Symbol tiles keep a ratio, not a radius.** The small tinted square behind a symbol
-  is rounded to 28% of its own edge, so a 28-point tile and a 38-point tile read as the
-  same shape at different sizes.
+- **Symbols stand on their own.** No tinted square behind them.
 - **A circle is a circle.** Never approximate one with a rounded rectangle at half the
   frame — a continuous corner at half-width is visibly not round.
 - **Spacing rhythm** is 6 / 10 / 16 / 24 / 32 / 44 / 60.
-- **Elevation** is a blur-and-glow pair, never a hard drop shadow: tint the shadow with
-  Indigo at low opacity rather than black.
+- **Elevation** belongs to album covers alone.
 
 ## Typography
 

@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 enum LastFMError: LocalizedError, Equatable {
-    case missingCredentials, unauthenticated, invalidResponse, rejected(String)
+    case missingCredentials, unauthenticated, invalidResponse, approvalTimedOut, rejected(String)
     /// Last.fm refused this play for a reason that can clear. `after` is the minimum wait before another attempt.
     case retryLater(String, after: TimeInterval)
     case api(Int, String), transport(String)
@@ -11,10 +11,51 @@ enum LastFMError: LocalizedError, Equatable {
         switch self {
         case .missingCredentials: "Enter a Last.fm API key and shared secret."
         case .unauthenticated: "Connect your Last.fm account."
+        case .approvalTimedOut: "Aura stopped waiting for approval. Try again when you’re ready."
         case .invalidResponse: "Last.fm returned an invalid response."
         case .rejected(let message), .retryLater(let message, _), .api(_, let message), .transport(let message): message
         }
     }
+}
+
+extension LastFMError {
+    /// Last.fm refused the account or application, so no play can be accepted
+    /// until the person reconnects.
+    var isAccountIssue: Bool {
+        switch self {
+        case .missingCredentials, .unauthenticated: true
+        case .api(let code, _): [4, 9, 10, 14, 15, 17, 26].contains(code)
+        default: false
+        }
+    }
+
+    /// Waiting for the browser: not approved yet, or a hiccup worth another try.
+    var mayStillBeApproved: Bool {
+        switch self {
+        case .api(let code, _): [8, 11, 14, 16].contains(code)
+        case .transport, .retryLater: true
+        default: false
+        }
+    }
+
+    /// The person can fix this by authorizing Aura again.
+    var needsReauthorization: Bool {
+        switch self {
+        case .unauthenticated, .missingCredentials: true
+        case .api(let code, _): [4, 9, 14, 15, 17].contains(code)
+        default: false
+        }
+    }
+
+    /// Last.fm limits some read-only requests to API keys whose owner subscribes to
+    /// Pro. Scrobbling is not one of them, so the account itself is healthy.
+    var requiresProSubscription: Bool {
+        guard case .api(_, let message) = self else { return false }
+        return message.localizedCaseInsensitiveContains("pro required")
+            || message.localizedCaseInsensitiveContains("pro subscription")
+    }
+
+    var isConnectionIssue: Bool { if case .transport = self { true } else { false } }
 }
 
 actor LastFMClient: Scrobbling, ScrobbleSubmitting {
@@ -54,6 +95,23 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         try await credentialsStore.set(name, for: .lastFMUsername)
         try await credentialsStore.remove(.lastFMAuthToken)
         return name
+    }
+
+    /// Finishes signing in once the person approves Aura in the browser. Last.fm has
+    /// no way to call back into a Mac app, so Aura asks until it hears yes.
+    func waitForApproval(
+        every interval: TimeInterval = IntegrationPolicy.lastFMApprovalInterval,
+        timeout: TimeInterval = IntegrationPolicy.lastFMApprovalTimeout
+    ) async throws -> String {
+        let deadline = clock.now.addingTimeInterval(timeout)
+        while true {
+            try Task.checkCancellation()
+            do { return try await completeAuthorization() } catch let error as LastFMError {
+                guard error.mayStillBeApproved else { throw error }
+                guard clock.now < deadline else { throw LastFMError.approvalTimedOut }
+            }
+            try await clock.sleep(until: clock.now.addingTimeInterval(interval))
+        }
     }
 
     func updateNowPlaying(_ playback: PlaybackSession) async throws {
@@ -165,17 +223,26 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         do {
             let (data, response) = try await session.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode == 429 {
-                let retryAfter = TimeInterval(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 30
-                earliestRequestAt = clock.now.addingTimeInterval(max(5, retryAfter))
-                throw LastFMError.api(29, "Last.fm is busy. Aura will retry automatically.")
+                let parsedDelay = TimeInterval(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 30
+                // A malformed or excessive server delay must not stall every Last.fm operation.
+                let retryAfter = parsedDelay.isFinite ? min(300, max(5, parsedDelay)) : 30
+                earliestRequestAt = clock.now.addingTimeInterval(retryAfter)
+                throw LastFMError.retryLater("Last.fm is busy. Aura will retry automatically.", after: retryAfter)
             }
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                throw LastFMError.transport("Last.fm returned HTTP \(http.statusCode).")
+            // Last.fm reports API errors, such as an expired session, with an HTTP
+            // error status and a JSON body. Read the body before judging the status.
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+            let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if !(200...299).contains(status), parsed?["error"] == nil {
+                throw LastFMError.transport("Last.fm returned HTTP \(status).")
             }
-            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw LastFMError.invalidResponse }
+            guard let object = parsed else { throw LastFMError.invalidResponse }
             let code = (object["error"] as? Int) ?? (object["error"] as? String).flatMap(Int.init)
             if let code {
-                if code == 29 { earliestRequestAt = clock.now.addingTimeInterval(30) }
+                if code == 29 {
+                    earliestRequestAt = clock.now.addingTimeInterval(30)
+                    throw LastFMError.retryLater("Last.fm is busy. Aura will retry automatically.", after: 30)
+                }
                 throw LastFMError.api(code, object["message"] as? String ?? "Last.fm error \(code)")
             }
             return object

@@ -16,6 +16,8 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 
 Aura is a native macOS menu-bar app that reads current playback from Apple Music, Spotify, YouTube Music through YTMDesktop, or TIDAL, publishes optional Discord Rich Presence, and scrobbles qualified listens to Last.fm. It runs locally, starts private, and requires no Aura account or backend.
 
+<img src="website/assets/screenshots/now-playing.webp" alt="Aura's Now Playing page, colored by the album cover, with playback controls, connection states, listening totals, and recently played covers. The music shown is made up." width="820" />
+
 ## Download
 
 - [Download the latest stable release](https://github.com/CoolColby23/Aura/releases/latest)
@@ -51,7 +53,7 @@ The original submission checklist is retained in
 
 ## Road to version 2.0
 
-Version 2.0 renames the app from PresenceFM to Aura and rebuilds its visual identity, on top of the user-confirmed Apple Music history scrobbling on iPhone, the shared scrobble-confidence model across both apps, and stronger queue recovery on Mac. GitHub Releases use two channels:
+Version 2.0 renames the app from PresenceFM to Aura and rebuilds its visual identity, with a clearer scrobble-confidence model and stronger queue recovery. GitHub Releases use two channels:
 
 - **Production** — tags like `v2.0.0` publish as Latest and update the Sparkle appcast.
 - **Pre-release** — tags like `v2.0.0-beta.1` or `v2.0.0-rc.1` publish as Pre-release and never replace Latest.
@@ -107,10 +109,10 @@ Artwork is read from Apple Music and stored only in a bounded temporary cache. M
 1. Download the `.dmg` and `.sha256` files from GitHub Releases.
 2. Verify with `shasum -a 256 -c Aura-*.sha256`.
 3. Open the disk image and drag Aura to Applications.
-4. Open Aura. For an older unsigned release, Control-click Aura and choose **Open**; if macOS still blocks it, approve it under **System Settings → Privacy & Security**.
+4. Open Aura. macOS blocks the first launch. Choose **Done**, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Aura.
 5. Approve Apple Music Automation access when prompted.
 
-Aura releases are ad-hoc signed because the project does not use a paid Apple Developer account. macOS cannot notarize these builds, so the first launch requires the Control-click **Open** flow described above.
+Aura releases are ad-hoc signed because the project does not use a paid Apple Developer account. macOS cannot notarize these builds, so the first launch requires the **Open Anyway** step described above. (The older Control-click shortcut no longer works on macOS 15 and later.)
 
 After installation, Aura checks the official GitHub release feed for updates. Use **Aura → Check for Updates…** at any time, or manage automatic checks and downloads under **Settings → General → Updates**. Update archives are verified with Aura's Sparkle EdDSA signing key before installation.
 
@@ -123,12 +125,6 @@ swift test
 ./scripts/verify-package.sh
 open Aura.app
 ```
-
-### Source-built iPhone companion
-
-The repository also contains an iOS 18 Apple Music scrobbling companion. It is not an App Store product or a distributed binary: clone the repository, use a free Apple personal team and unique bundle identifier, then enter your Last.fm application credentials during onboarding. The default build is local-only; CloudKit coordination remains an optional paid-program capability. Start with [Config/README.md](Config/README.md) and the measured-behavior checklist in [Documentation/IOS-COMPANION.md](Documentation/IOS-COMPANION.md).
-
-Personal configuration lives in ignored `Config/Local.xcconfig`. Credentials and session tokens must never be committed.
 
 Aura includes Discord application ID `1525555974390153346`. Development builds can still override it under **Settings → Advanced** or with `AURA_DISCORD_APPLICATION_ID` while packaging.
 

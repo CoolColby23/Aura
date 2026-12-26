@@ -8,8 +8,8 @@ Status notation: `[ ]` planned, `[-]` in progress or partially verified, and
 
 ## Next release — 2.0.1 (Mac)
 
-The owner discontinued iPhone work on 2026-09-10. Existing iOS source is retained,
-but physical iPhone QA and Mac/iPhone coordination are outside this release.
+The owner discontinued iPhone work on 2026-09-10, and the iPhone companion and its
+CloudKit coordination were removed on 2026-12-24. The code remains in Git history.
 
 - [x] Consolidate Mac component measurements and screen spacing.
 - [x] Improve dark-mode accent legibility and Quick Open keyboard activation.
@@ -45,8 +45,6 @@ stores, credentials, Keychain items, and backups through the transition.
   Type pass on the Mac app.
 - [ ] Run and record the four-hour mixed-provider Mac soak test against the
   budgets in `Documentation/PERFORMANCE.md`.
-- Cross-device CloudKit validation is deferred with the iPhone app; it is not a
-  2.0.1 release claim.
 - [ ] Add Developer ID signing and notarization if sustainable credentials become
   available; retain the documented ad-hoc distribution path otherwise.
 

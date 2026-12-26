@@ -80,6 +80,7 @@ struct PreferenceBackup: Codable, Equatable {
     let excludedScrobbleAlbums: String?
     let excludedScrobbleTitleTerms: String?
     let excludedScrobblePlatforms: [String]?
+    var scrobbleExclusions: [ScrobbleExclusion]?
 }
 
 struct AuraBackupDocument: FileDocument {
@@ -227,11 +228,12 @@ enum BackupService {
             duration: value.duration ?? 0, source: .appleMusicCatalog,
             appleMusicURL: nil, artworkReference: nil, platform: platform
         )
-        let outcome = SessionOutcome(rawValue: value.outcome) ?? .played
+        let stored = StoredOutcome(raw: value.outcome)
+        let outcome = stored.outcome ?? .played
         let session = PlaybackSession(
             id: value.id, track: track, startedAt: value.startedAt,
             accumulatedPlayTime: value.listeningTime ?? 0, lastPosition: value.listeningTime ?? 0,
-            eligibility: outcome == .skipped ? .listening : .eligible, outcome: outcome
+            eligibility: outcome == .skipped ? .listening : .eligible, outcome: outcome, scrobbleNote: stored.note
         )
         let record = ActivityRecord(session: session)
         record.finalizedAt = value.finalizedAt
@@ -287,7 +289,8 @@ enum BackupService {
             excludedScrobbleArtists: preferences.excludedScrobbleArtists,
             excludedScrobbleAlbums: preferences.excludedScrobbleAlbums,
             excludedScrobbleTitleTerms: preferences.excludedScrobbleTitleTerms,
-            excludedScrobblePlatforms: preferences.excludedScrobblePlatforms.map(\.rawValue).sorted()
+            excludedScrobblePlatforms: preferences.excludedScrobblePlatforms.map(\.rawValue).sorted(),
+            scrobbleExclusions: preferences.scrobbleExclusions
         )
     }
 
@@ -317,13 +320,15 @@ enum BackupService {
         preferences.discordSmallImageText = value.discordSmallImageText ?? "Playing on {platform}"
         preferences.discordSharePaused = value.discordSharePaused ?? false
         preferences.discordPausedText = value.discordPausedText ?? "Paused • {artist}"
-        preferences.launchAtLogin = value.launchAtLogin
+        // Opening at login is registered with macOS, not stored by Aura, so a
+        // restored file leaves it as it is.
         preferences.historyRetentionDays = value.historyRetentionDays
         preferences.discordPresenceProfiles = value.discordPresenceProfiles ?? []
         preferences.selectedDiscordProfileID = value.selectedDiscordProfileID
         preferences.excludedScrobbleArtists = value.excludedScrobbleArtists ?? ""
         preferences.excludedScrobbleAlbums = value.excludedScrobbleAlbums ?? ""
         preferences.excludedScrobbleTitleTerms = value.excludedScrobbleTitleTerms ?? ""
+        preferences.scrobbleExclusions = value.scrobbleExclusions ?? []
         preferences.excludedScrobblePlatforms = Set(
             value.excludedScrobblePlatforms?.compactMap(PlaybackPlatform.init(rawValue:)) ?? []
         )

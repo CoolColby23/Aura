@@ -5,98 +5,116 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ListeningHistoryView: View {
+    @State private var range = HistoryRange.period(.month)
+
+    var body: some View { ListeningHistoryContent(range: $range) }
+}
+
+private struct ListeningHistoryContent: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.appTheme) private var theme
-    @Query(sort: \ActivityRecord.startedAt, order: .reverse) private var records: [ActivityRecord]
+    @Environment(\.modelContext) private var modelContext
+    /// The chosen range and the one before it, which comparisons need. History
+    /// has no size limit, so only "All Time" loads all of it.
+    @Query private var storedRecords: [ActivityRecord]
+    @Binding private var range: HistoryRange
+    @State private var years: [Int] = []
+    @State private var reviewYear = Calendar.current.component(.year, from: .now)
     @State private var searchText = ""
-    @State private var outcome: HistoryOutcomeFilter = .all
-    @State private var period: HistoryPeriod = .month
-    @State private var source: HistorySourceFilter = .local
-    @State private var viewMode: HistoryViewMode = .overview
+    @State private var status: PlayStatus?
+    @State private var tab: HistoryTab = .overview
+    @State private var includeLastFMInActivity = false
     @State private var showingClearConfirmation = false
     @State private var exportDocument: HistoryCSVDocument?
     @State private var showingExporter = false
+    /// The cover of the most played artist, which lights the page.
+    @State private var leadCover: NSImage?
+
+    init(range: Binding<HistoryRange>) {
+        _range = range
+        let (start, end) = range.wrappedValue.queryBounds()
+        _storedRecords = Query(filter: #Predicate { $0.startedAt >= start && $0.startedAt < end }, sort: \.startedAt, order: .reverse)
+    }
+
+    private var records: [ActivityRecord] { storedRecords.withoutDemoPlays(unless: model.demoModeEnabled) }
+
+    /// Every calendar year since the first play, newest first.
+    private func loadYears() {
+        var descriptor = FetchDescriptor<ActivityRecord>(sortBy: [SortDescriptor(\.startedAt)])
+        descriptor.fetchLimit = 1
+        guard let first = try? modelContext.fetch(descriptor).first?.startedAt else { return }
+        let thisYear = Calendar.current.component(.year, from: .now)
+        years = Array((min(Calendar.current.component(.year, from: first), thisYear)...thisYear).reversed())
+    }
+
+    private var hasNoHistory: Bool {
+        records.isEmpty && ((try? modelContext.fetchCount(FetchDescriptor<ActivityRecord>())) ?? 0) == 0
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if records.isEmpty && !hasLastFMConnection && source != .lastFM {
-                ContentUnavailableView {
-                    Label("No Listening History Yet", systemImage: "chart.bar.xaxis")
-                } description: {
-                    Text("Play music in a supported app and your private listening history will appear here.")
-                } actions: {
+        Group {
+            if hasNoHistory && !hasLastFMConnection && tab != .lastFM {
+                AuraEmptyState(
+                    title: "No listening history yet",
+                    message: "Play music in a supported app and your private listening history will appear here."
+                ) {
                     if model.preferences.lastFMEnabled == false {
-                        Button("Connect Last.fm for multi-device history") {
-                            model.openSettings(.integrations)
+                        Button("Connect Last.fm for History from Every Device") {
+                            model.openSettings(.lastFM)
                         }
                         .auraButton(prominent: true)
                     }
                 }
+                .frame(maxHeight: .infinity)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: BrandMetrics.screenPadding) {
-                        historyHeader
-                        if source == .lastFM {
-                            lastFMRemoteSection
-                        } else {
-                            historyModePicker
-                            switch viewMode {
-                            case .overview:
-                                weeklyRecapCard
-                                periodSummary
-                                listeningOverview
-                            case .insights:
-                                extendedInsightCards
-                            case .activity:
-                                if source == .combined { lastFMRemoteSection }
-                                historyList
-                            }
-                        }
+                AuraPage(title: tab.pageTitle, subtitle: headerDetail) {
+                    headerControls
+                } content: {
+                    switch tab {
+                    case .overview:
+                        overview
+                    case .insights:
+                        insights
+                    case .review:
+                        YearInReviewView(year: reviewYear) { leadCover = $0 }
+                    case .activity:
+                        if includeLastFMInActivity { lastFMRemoteSection }
+                        historyList
+                    case .lastFM:
+                        lastFMRemoteSection
                     }
-                    .frame(maxWidth: DashboardLayout.contentWidth)
-                    .padding(BrandMetrics.screenPadding)
-                    .frame(maxWidth: .infinity)
                 }
             }
         }
-        .navigationTitle("Listening History")
+        .modifier(CoverLitPage(cover: leadCover))
         .searchable(text: $searchText, prompt: "Search title, artist, or album")
         .toolbar {
-            ToolbarItemGroup {
-                Picker("Source", selection: $source) {
-                    ForEach(HistorySourceFilter.allCases) { Text($0.rawValue).tag($0) }
+            ToolbarItem(placement: .principal) {
+                Picker("History View", selection: $tab) {
+                    ForEach(HistoryTab.allCases) { Text($0.rawValue).tag($0) }
                 }
-                .frame(minWidth: 120, idealWidth: 150, maxWidth: 170)
-                .onChange(of: source) { _, newValue in
-                    if newValue != .local {
-                        Task { await model.refreshLastFMRemoteHistory(force: true) }
-                    }
-                }
-                if source != .lastFM {
-                    Picker("Period", selection: $period) {
-                        ForEach(HistoryPeriod.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(minWidth: 200, idealWidth: 280, maxWidth: 320)
-                    Picker("Outcome", selection: $outcome) {
-                        ForEach(HistoryOutcomeFilter.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .frame(minWidth: 95, idealWidth: 120, maxWidth: 135)
-                }
-                Menu("More", systemImage: "ellipsis.circle") {
-                    if source != .local {
-                        Button("Refresh Last.fm…", systemImage: "arrow.clockwise") {
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityIdentifier("history.view-mode")
+            }
+            ToolbarItem {
+                Menu("More", systemImage: "ellipsis") {
+                    if tab == .lastFM || includeLastFMInActivity {
+                        Button("Refresh Last.fm", systemImage: "arrow.clockwise") {
                             Task { await model.refreshLastFMRemoteHistory(force: true) }
                         }
                         .disabled(!hasLastFMConnection || model.lastFMRemoteTracksLoading)
                     }
-                    if source != .lastFM {
-                        Button("Export Visible History…", systemImage: "square.and.arrow.up") { exportVisibleHistory() }
-                            .disabled(filteredRecords.isEmpty)
-                        Divider()
-                        Button("Clear Listening History…", systemImage: "trash", role: .destructive) { showingClearConfirmation = true }
+                    if tab != .lastFM, tab != .review {
+                        Button("Export Local History…", systemImage: "square.and.arrow.up") { exportLocalHistory() }
+                            .help("Exports Aura’s local listening history matching the current filters. Last.fm scrobbles aren’t included.")
+                            .disabled(exportableRecords.isEmpty)
                     }
+                    Divider()
+                    Button("Clear Listening History…", systemImage: "trash", role: .destructive) { showingClearConfirmation = true }
+                        .disabled(hasNoHistory)
                 }
+                .menuIndicator(.hidden)
             }
         }
         .confirmationDialog(
@@ -112,12 +130,83 @@ struct ListeningHistoryView: View {
             isPresented: $showingExporter,
             document: exportDocument,
             contentType: .commaSeparatedText,
-            defaultFilename: "Aura-History"
+            defaultFilename: "Aura-Local-History"
         ) { _ in exportDocument = nil }
-        .task(id: source) {
-            if source != .local {
+        .task(id: records.last?.id) { loadYears() }
+        .task(id: "\(range)\(tab == .review)") {
+            // Year in Review covers other dates, so it brings its own cover.
+            guard tab != .review, let artist = summary.topArtists.first?.artist else { return }
+            leadCover = CoverOf.play(in: periodAndSearchRecords) { $0.artist == artist }?.artworkData.flatMap(NSImage.init(data:))
+        }
+        .task(id: tab == .lastFM || includeLastFMInActivity) {
+            if tab == .lastFM || includeLastFMInActivity {
                 await model.refreshLastFMRemoteHistory()
             }
+        }
+    }
+
+    // MARK: Header
+
+    @ViewBuilder
+    private var headerControls: some View {
+        switch tab {
+        case .overview, .insights:
+            rangePicker
+        case .review:
+            Picker("Year", selection: $reviewYear) {
+                ForEach(years.isEmpty ? [reviewYear] : years, id: \.self) { Text(String($0)).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        case .activity:
+            HStack(spacing: BrandSpacing.sm) {
+                Menu {
+                    Picker("Status", selection: $status) {
+                        Text("All Plays").tag(PlayStatus?.none)
+                        ForEach(PlayStatus.allCases) { Text($0.rawValue).tag(PlayStatus?.some($0)) }
+                    }
+                    .pickerStyle(.inline)
+                    Divider()
+                    Toggle("Include Last.fm Scrobbles", isOn: $includeLastFMInActivity)
+                } label: {
+                    Label(status?.rawValue ?? "Filter", systemImage: "line.3.horizontal.decrease")
+                }
+                .menuStyle(.button)
+                .auraButton()
+                .fixedSize()
+                rangePicker
+            }
+        case .lastFM:
+            if model.lastFMRemoteTracksLoading {
+                ProgressView().controlSize(.small)
+            } else {
+                Button("Refresh", systemImage: "arrow.clockwise") {
+                    Task { await model.refreshLastFMRemoteHistory(force: true) }
+                }
+                .auraButton()
+                .disabled(!hasLastFMConnection)
+            }
+        }
+    }
+
+    private var rangePicker: some View { HistoryRangePicker(range: $range, years: years) }
+
+    private var headerDetail: String {
+        switch tab {
+        case .overview, .insights:
+            return "\(range.sentence) on this Mac. It never leaves this Mac."
+        case .review:
+            return "Your listening for the whole year. It never leaves this Mac."
+        case .activity:
+            return "Every play Aura recorded, newest first."
+        case .lastFM:
+            if model.lastFMUsername.isEmpty {
+                return "Connect Last.fm to see scrobbles from your phone and other devices."
+            }
+            if let updated = model.lastFMRemoteTracksUpdatedAt {
+                return "Recent scrobbles for \(model.lastFMUsername) from every device · Updated \(updated.formatted(date: .omitted, time: .shortened))"
+            }
+            return "Recent scrobbles for \(model.lastFMUsername), including other devices."
         }
     }
 
@@ -125,431 +214,419 @@ struct ListeningHistoryView: View {
         model.preferences.lastFMEnabled && !model.lastFMUsername.isEmpty
     }
 
-    private var summary: ListeningSummary { ListeningSummary(records: filteredRecords) }
-    private var extendedInsights: ExtendedListeningInsights {
-        ExtendedListeningInsights(records: records, period: period)
-    }
-    private var historyHeader: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
-            Text(source == .lastFM ? "Last.fm across your devices" : "Your listening, at a glance")
-                .font(BrandTypography.sectionTitle)
-            Text(headerDetail)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
+    // MARK: Overview
+
+    @ViewBuilder
+    private var overview: some View {
+        let insights = extendedInsights
+        let summary = self.summary
+        let timeline = ListeningTimeline(
+            dates: periodAndSearchRecords.filter(\.countsAsListen).map(\.startedAt), bounds: range.bounds())
+        TopArtists(artists: summary.topArtists.map { RankedListen(name: $0.artist, detail: nil, plays: $0.plays) }, plays: periodAndSearchRecords)
+
+        StatBand(
+            items: [
+                .init(
+                    label: "Listens", value: insights.comparison.current.listens.formatted(),
+                    delta: comparison(insights.comparison.listenDelta)),
+                .init(
+                    label: "Minutes", value: insights.comparison.current.minutes.formatted(),
+                    delta: comparison(insights.comparison.minuteDelta)),
+                .init(
+                    label: "Artists", value: insights.comparison.current.uniqueArtists.formatted(),
+                    delta: comparison(insights.comparison.artistDelta)),
+                .init(
+                    label: "Early skips",
+                    value: insights.comparison.current.skipRate.formatted(.percent.precision(.fractionLength(0))),
+                    delta: nil,
+                    help:
+                        "The share of eligible tracks changed before they reached the Last.fm listening threshold. Pauses and interrupted sessions are excluded."
+                ),
+            ],
+            footnote: periodComparisonDetail(insights)
+        )
+
+        timelineChart(timeline)
+
+        if case .period = range { weeklyRecap }
     }
 
-    private var historyModePicker: some View {
-        Picker("History View", selection: $viewMode) {
-            ForEach(HistoryViewMode.allCases) { mode in
-                Label(mode.rawValue, systemImage: mode.symbol).tag(mode)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(maxWidth: 440)
-        .accessibilityIdentifier("history.view-mode")
-    }
-
-    private var headerDetail: String {
-        switch source {
-        case .local:
-            return "\(period.rawValue) of local listening activity on this Mac"
-        case .lastFM:
-            if model.lastFMUsername.isEmpty {
-                return "Connect Last.fm in Settings to see scrobbles from phones and other devices"
-            }
-            return "Recent scrobbles for \(model.lastFMUsername), including other devices"
-        case .combined:
-            return "Local insights plus Last.fm scrobbles from every connected device"
-        }
-    }
-
-    private var lastFMRemoteSection: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
-                    Label("Last.fm recent scrobbles", systemImage: "dot.radiowaves.left.and.right")
-                        .font(BrandTypography.cardTitle)
-                    if let updated = model.lastFMRemoteTracksUpdatedAt {
-                        Text("Updated \(updated.formatted(date: .omitted, time: .shortened))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("Includes listens recorded outside Aura")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+    private func timelineChart(_ timeline: ListeningTimeline) -> some View {
+        ChartSurface(title: "Listens over time", caption: timeline.unitName) {
+            PageAccent { accent in
+                Chart(timeline.bars) { bar in
+                    BarMark(x: .value("Date", bar.start, unit: timeline.unit), y: .value("Listens", bar.plays), width: .ratio(0.6))
+                        .foregroundStyle(accent.gradient)
+                        .clipShape(.rect(cornerRadius: 4, style: .continuous))
+                }
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: min(timeline.bars.count, 7))) { _ in
+                        AxisValueLabel(format: timeline.labelFormat)
                     }
                 }
-                Spacer()
-                if model.lastFMRemoteTracksLoading {
-                    ProgressView().controlSize(.small)
+                .chartYAxis {
+                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
+                        AxisGridLine().foregroundStyle(BrandColors.hairline)
+                        AxisValueLabel()
+                    }
+                }
+                .frame(height: 180)
+                .accessibilityLabel("Listens over time, \(timeline.unitName.lowercased()), using the active filters")
+            }
+        }
+    }
+
+    private var weeklyRecap: some View {
+        let recap = WeeklyListeningRecap(records: records)
+        return AuraSection(title: "This week", detail: "The last seven days, ready to share.") {
+            Button("Copy Recap", systemImage: "doc.on.doc") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(recap.shareText, forType: .string)
+            }
+            .auraButton()
+            .controlSize(.small)
+            .disabled(recap.listens == 0)
+        } content: {
+            VStack(alignment: .leading, spacing: BrandSpacing.md) {
+                if recap.listens == 0 {
+                    Text("Your weekly recap appears after you finish a listen.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 } else {
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        Task { await model.refreshLastFMRemoteHistory(force: true) }
-                    }
-                    .disabled(!hasLastFMConnection)
-                }
-            }
-
-            if !hasLastFMConnection {
-                ContentUnavailableView {
-                    Label("Last.fm not connected", systemImage: "person.crop.circle.badge.questionmark")
-                } description: {
-                    Text("Authorize Last.fm to pull scrobbles from your phone and other devices.")
-                } actions: {
-                    Button("Open Last.fm Settings") { model.openSettings(.integrations) }
-                        .auraButton(prominent: true)
-                }
-                .frame(minHeight: 160)
-            } else if let error = model.lastFMRemoteTracksError, filteredRemoteTracks.isEmpty {
-                ContentUnavailableView(
-                    "Couldn’t load Last.fm",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(error)
-                )
-                .frame(minHeight: 140)
-            } else if filteredRemoteTracks.isEmpty {
-                ContentUnavailableView(
-                    model.lastFMRemoteTracksLoading ? "Loading Last.fm…" : "No matching Last.fm scrobbles",
-                    systemImage: "magnifyingglass",
-                    description: Text(searchText.isEmpty ? "Finished scrobbles from Last.fm will show here." : "Try a different search.")
-                )
-                .frame(minHeight: 140)
-            } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(filteredRemoteTracks) { track in
-                        LastFMRemoteHistoryRow(track: track)
-                        if track.id != filteredRemoteTracks.last?.id {
-                            Divider().padding(.leading, 68)
-                        }
+                    Text(recapHeadline(recap))
+                        .font(BrandTypography.cardTitle)
+                        .fixedSize(horizontal: false, vertical: true)
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 170), spacing: BrandSpacing.md, alignment: .topLeading)],
+                        alignment: .leading,
+                        spacing: BrandSpacing.md
+                    ) {
+                        if let value = recap.topTrack { RecapFact(label: "Top track", value: value) }
+                        if let value = recap.topAlbum { RecapFact(label: "Top album", value: value) }
+                        if let value = recap.topPlatform { RecapFact(label: "Mostly on", value: value) }
+                        if let value = recap.busiestDay { RecapFact(label: "Busiest day", value: value) }
                     }
                 }
             }
-        }
-        .padding(BrandMetrics.cardPadding)
-        .auraCard(elevated: true)
-    }
-
-    private var weeklyRecapCard: some View {
-        let weeklyRecap = WeeklyListeningRecap(records: records)
-        return VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            HStack {
-                Label("This Week", systemImage: "sparkles")
-                    .font(.title3.bold())
-                Spacer()
-                Button("Copy Recap", systemImage: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(weeklyRecap.shareText, forType: .string)
-                }
-                .disabled(weeklyRecap.listens == 0)
-            }
-            if weeklyRecap.listens == 0 {
-                Text("Your weekly recap will appear after you finish a listen.")
-                    .foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: BrandSpacing.lg) {
-                    RecapValue(value: weeklyRecap.listens.formatted(), label: "Listens")
-                    RecapValue(value: weeklyRecap.minutes.formatted(), label: "Minutes")
-                    RecapValue(value: weeklyRecap.uniqueArtists.formatted(), label: "Artists")
-                }
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 190), alignment: .leading)],
-                    alignment: .leading,
-                    spacing: BrandSpacing.sm
-                ) {
-                    if let value = weeklyRecap.topArtist { LabeledContent("Top artist", value: value) }
-                    if let value = weeklyRecap.topTrack { LabeledContent("Top track", value: value) }
-                    if let value = weeklyRecap.topAlbum { LabeledContent("Top album", value: value) }
-                    if let value = weeklyRecap.topPlatform { LabeledContent("Top platform", value: value) }
-                    if let value = weeklyRecap.busiestDay { LabeledContent("Busiest day", value: value) }
-                }
-                .font(.callout)
-            }
-        }
-        .padding(BrandMetrics.cardPadding)
-        .auraCard()
-        .accessibilityElement(children: .contain)
-    }
-
-    private var summaryGrid: some View {
-        LazyVGrid(
-            // Four metrics fill the content width; a column maximum here left
-            // the row ending two-thirds of the way across.
-            columns: [GridItem(.adaptive(minimum: 200), spacing: BrandMetrics.gridSpacing, alignment: .top)],
-            alignment: .leading,
-            spacing: BrandMetrics.gridSpacing
-        ) {
-            ComparisonHistoryMetric(
-                title: "Listens", value: extendedInsights.comparison.current.listens.formatted(),
-                comparison: comparisonText(extendedInsights.comparison.listenDelta), symbol: "play.fill",
-                tint: theme.primaryColor)
-            ComparisonHistoryMetric(
-                title: "Minutes", value: extendedInsights.comparison.current.minutes.formatted(),
-                comparison: comparisonText(extendedInsights.comparison.minuteDelta), symbol: "clock.fill",
-                tint: theme.secondaryColor)
-            HistoryMetric(
-                title: "Early Skip Rate", value: extendedInsights.comparison.current.skipRate.formatted(.percent.precision(.fractionLength(0))),
-                symbol: "forward.fill", tint: BrandColors.warning
-            )
-            .help("The share of eligible tracks replaced before the scrobble threshold. Pauses and interrupted sessions are excluded.")
-            ComparisonHistoryMetric(
-                title: "Artists", value: extendedInsights.comparison.current.uniqueArtists.formatted(),
-                comparison: comparisonText(extendedInsights.comparison.artistDelta), symbol: "music.mic",
-                tint: theme.primaryColor)
-        }
-    }
-
-    private var periodSummary: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            HistorySectionHeader(
-                title: "\(period.rawValue) summary",
-                detail: periodSummaryDetail
-            )
-            summaryGrid
-            Label("Early skip rate is the share of eligible tracks changed before they reached the Last.fm listening threshold.", systemImage: "info.circle")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var periodSummaryDetail: String {
-        if period == .all {
-            return "Totals across all available listening history on this Mac"
-        }
-        let comparisonPeriod = "\(period.dayCount ?? 0)-day period"
-        if extendedInsights.comparison.listenDelta == nil {
-            return "No earlier \(comparisonPeriod) is available for comparison yet"
-        }
-        return "Compared with the previous \(comparisonPeriod) on this Mac"
-    }
-
-    private var listeningOverview: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            HistorySectionHeader(
-                title: "Listening rhythm",
-                detail: "Your recent activity and most-played artists"
-            )
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 400), spacing: BrandMetrics.gridSpacing, alignment: .top)],
-                alignment: .leading,
-                spacing: BrandMetrics.gridSpacing
-            ) {
-                activityChart
-                topArtists
-            }
-        }
-    }
-
-    private var activityChart: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            HStack {
-                Label("Recent 7 Days", systemImage: "chart.bar.fill")
-                    .font(.headline)
-                Spacer()
-                Text("\(summary.dailyCounts.reduce(0) { $0 + $1.plays }) total")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            Chart(summary.dailyCounts) { item in
-                BarMark(x: .value("Day", item.day, unit: .day), y: .value("Listens", item.plays))
-                    .foregroundStyle(
-                        .linearGradient(
-                            colors: [theme.secondaryColor, theme.primaryColor],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .cornerRadius(4)
-            }
-            .chartXAxis {
-                AxisMarks(values: .stride(by: .day)) { _ in
-                    AxisValueLabel(format: .dateTime.weekday(.narrow))
-                        .foregroundStyle(.secondary)
-                    AxisTick().foregroundStyle(.quaternary)
-                }
-            }
-            .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) }
-            .chartPlotStyle { plotArea in
-                plotArea.background(.primary.opacity(0.025))
-            }
-            .frame(height: 190)
-            .accessibilityLabel("Listens during the most recent seven days using the active filters")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(BrandMetrics.cardPadding)
-        .auraCard()
-    }
-
-    @ViewBuilder private var topArtists: some View {
-        if !summary.topArtists.isEmpty {
-            VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-                HStack {
-                    Label("Top Artists", systemImage: "music.mic")
-                        .font(.headline)
-                    Spacer()
-                    Text("By listens")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(Array(summary.topArtists.enumerated()), id: \.element.id) { index, artist in
-                    HStack(spacing: BrandMetrics.cardContentSpacing) {
-                        Text("\(index + 1)")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(index == 0 ? theme.primaryColor : .secondary)
-                            .frame(width: 20)
-                        VStack(alignment: .leading, spacing: BrandSpacing.xs) {
-                            Text(artist.artist)
-                                .font(.callout.weight(.medium))
-                                .lineLimit(1)
-                            ProgressView(
-                                value: Double(artist.plays),
-                                total: Double(max(summary.topArtists.first?.plays ?? 1, 1))
-                            )
-                            .tint(index == 0 ? theme.primaryColor : BrandColors.neutral)
-                            .controlSize(.small)
-                        }
-                        Spacer()
-                        Text(artist.plays.formatted())
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
+            .padding(BrandMetrics.cardPaddingSpacious)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(BrandMetrics.cardPadding)
-            .auraCard()
+            .auraSurface()
+            .accessibilityElement(children: .contain)
         }
     }
 
-    private var extendedInsightCards: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            HistorySectionHeader(
-                title: "Explore your library",
-                detail: "Patterns from played tracks in the selected period"
-            )
-            LazyVGrid(
-                columns: insightColumns,
-                alignment: .leading,
-                spacing: BrandMetrics.gridSpacing
-            ) {
-                RankedInsightCard(title: "Top Tracks", items: extendedInsights.topTracks)
-                RankedInsightCard(title: "Top Albums", items: extendedInsights.topAlbums)
+    private func recapHeadline(_ recap: WeeklyListeningRecap) -> String {
+        var line = "\(recap.listens.formatted()) listens across \(recap.minutes.formatted()) minutes and \(recap.uniqueArtists.formatted()) artists."
+        if let artist = recap.topArtist { line += " \(artist) led the week." }
+        return line
+    }
+
+    // MARK: Insights
+
+    @ViewBuilder
+    private var insights: some View {
+        let insights = extendedInsights
+        // Two columns when the pane is wide enough for both minimums, one
+        // otherwise: at the window's minimum width the pane is narrower than two
+        // 260-point columns, and a fixed two-column grid ran off the edge.
+        ViewThatFits(in: .horizontal) {
+            LazyVGrid(columns: twoColumns, alignment: .leading, spacing: BrandMetrics.gridSpacing) {
+                insightCards(insights)
             }
-            LazyVGrid(
-                columns: insightColumns,
-                alignment: .leading,
-                spacing: BrandMetrics.gridSpacing
-            ) {
-                VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-                    Label("Listening by Hour", systemImage: "clock")
-                        .font(.headline)
-                    Chart(extendedInsights.hourlyCounts) { item in
-                        BarMark(x: .value("Hour", item.hour), y: .value("Listens", item.plays))
-                            .foregroundStyle(theme.primaryColor.gradient)
-                            .cornerRadius(2)
-                    }
-                    .chartXAxis {
-                        AxisMarks(values: [0, 6, 12, 18, 23]) {
-                            AxisValueLabel()
-                            AxisTick().foregroundStyle(.quaternary)
+            LazyVGrid(columns: oneColumn, alignment: .leading, spacing: BrandMetrics.gridSpacing) {
+                insightCards(insights)
+            }
+        }
+        Text(
+            "Comparisons use the equal stretch of time just before and all available local history. Search does not change comparison values; retention settings may limit older data."
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func insightCards(_ insights: ExtendedListeningInsights) -> some View {
+        ChartSurface(title: "Top songs") {
+            if insights.topTracks.isEmpty {
+                emptyInsight
+            } else {
+                RankedList(items: insights.topTracks, plays: periodAndSearchRecords) { $0.title == $1.name && $0.artist == $1.detail }
+            }
+        }
+        ChartSurface(title: "Top albums") {
+            if insights.topAlbums.isEmpty {
+                emptyInsight
+            } else {
+                RankedList(items: insights.topAlbums, plays: periodAndSearchRecords) { $0.album == $1.name && $0.artist == $1.detail }
+            }
+        }
+        ChartSurface(title: "Listening by hour", caption: peakHourCaption(insights)) {
+            PageAccent { accent in
+                Chart(insights.hourlyCounts) { item in
+                    BarMark(x: .value("Hour", item.hour), y: .value("Listens", item.plays))
+                        .foregroundStyle(accent.gradient)
+                        .clipShape(.rect(cornerRadius: 3, style: .continuous))
+                }
+                .chartXAxis {
+                    AxisMarks(values: [0, 6, 12, 18, 23]) { value in
+                        AxisValueLabel {
+                            if let hour = value.as(Int.self) { Text(hourLabel(hour)) }
                         }
                     }
-                    .frame(height: 130)
-                    .accessibilityLabel(hourlyAccessibilitySummary)
                 }
-                .padding(BrandMetrics.cardPadding)
-                .auraCard()
-                VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-                    Label("Music Platforms", systemImage: "music.note.list")
-                        .font(.headline)
-                    if extendedInsights.platformCounts.isEmpty {
-                        Text("No played tracks in this period.").foregroundStyle(.secondary)
-                    } else {
-                        ForEach(extendedInsights.platformCounts) { item in
-                            PlatformListenRow(
-                                item: item,
-                                total: max(extendedInsights.comparison.current.listens, 1)
+                .chartYAxis {
+                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
+                        AxisGridLine().foregroundStyle(BrandColors.hairline)
+                        AxisValueLabel()
+                    }
+                }
+                .frame(height: 150)
+                .accessibilityLabel(hourlyAccessibilitySummary(insights))
+            }
+        }
+        ChartSurface(title: "Music apps") {
+            if insights.platformCounts.isEmpty {
+                emptyInsight
+            } else {
+                VStack(spacing: BrandSpacing.md) {
+                    ForEach(insights.platformCounts) { item in
+                        VStack(spacing: BrandSpacing.xs) {
+                            HStack {
+                                Text(item.platform).font(.callout.weight(.medium))
+                                Spacer()
+                                Text(item.plays.formatted())
+                                    .font(.callout.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            AuraProgressBar(
+                                value: Double(item.plays),
+                                total: Double(max(insights.comparison.current.listens, 1))
                             )
                         }
+                        .accessibilityElement(children: .combine)
                     }
-                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(BrandMetrics.cardPadding)
-                .auraCard()
             }
-            Text(
-                "Comparisons use the immediately preceding equal-length period and all available local history. Search does not change comparison values; retention settings may limit older data."
-            )
-            .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private var insightColumns: [GridItem] {
+    private var emptyInsight: some View {
+        Text("No played tracks in this period.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 120, alignment: .center)
+    }
+
+    private var oneColumn: [GridItem] {
+        [GridItem(.flexible(), spacing: BrandMetrics.gridSpacing, alignment: .top)]
+    }
+
+    private var twoColumns: [GridItem] {
         [
             GridItem(.flexible(minimum: 260), spacing: BrandMetrics.gridSpacing, alignment: .top),
             GridItem(.flexible(minimum: 260), spacing: BrandMetrics.gridSpacing, alignment: .top),
         ]
     }
 
-    private var hourlyAccessibilitySummary: String {
-        guard let peak = extendedInsights.hourlyCounts.max(by: { $0.plays < $1.plays }), peak.plays > 0 else {
+    private func hourLabel(_ hour: Int) -> String {
+        var components = DateComponents()
+        components.hour = hour
+        let date = Calendar.current.date(from: components) ?? .now
+        return date.formatted(.dateTime.hour())
+    }
+
+    private func peakHourCaption(_ insights: ExtendedListeningInsights) -> String? {
+        guard let peak = insights.hourlyCounts.max(by: { $0.plays < $1.plays }), peak.plays > 0 else { return nil }
+        return "Busiest around \(hourLabel(peak.hour))"
+    }
+
+    private func hourlyAccessibilitySummary(_ insights: ExtendedListeningInsights) -> String {
+        guard let peak = insights.hourlyCounts.max(by: { $0.plays < $1.plays }), peak.plays > 0 else {
             return "No hourly listening activity in the selected period"
         }
         return "Hourly listening activity. The busiest hour begins at \(peak.hour):00 with \(peak.plays) listens."
     }
 
+    // MARK: Activity
+
+    @ViewBuilder
     private var historyList: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            HStack {
-                VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
-                    Text("Recent activity on this Mac")
-                        .font(BrandTypography.cardTitle)
-                    Text("Local Aura history stays private on this Mac")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text("\(filteredRecords.count) \(filteredRecords.count == 1 ? "track" : "tracks")")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            if filteredRecords.isEmpty {
-                ContentUnavailableView("No Matches", systemImage: "magnifyingglass", description: Text("Adjust the search or filters."))
-                    .frame(minHeight: 180)
-            } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(filteredRecords) { record in
-                        HistoryRow(record: record, currentArtwork: isCurrent(record) ? model.artworkData : nil)
-                        if record.id != filteredRecords.last?.id {
-                            Divider().padding(.leading, 68)
+        let visible = filteredRecords
+        if visible.isEmpty {
+            AuraEmptyState(
+                symbol: "magnifyingglass",
+                title: "No matches",
+                message: "Adjust the search, the period, or the status filter."
+            )
+        } else {
+            LazyVStack(alignment: .leading, spacing: BrandSpacing.lg) {
+                ForEach(dayGroups(visible), id: \.day) { group in
+                    VStack(alignment: .leading, spacing: BrandSpacing.sm) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(dayTitle(group.day))
+                                .font(BrandTypography.groupTitle)
+                                .accessibilityAddTraits(.isHeader)
+                            Spacer()
+                            Text("\(group.records.count) \(group.records.count == 1 ? "play" : "plays")")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        RowGroup {
+                            ForEach(Array(group.records.enumerated()), id: \.element.id) { index, record in
+                                if index > 0 { RowDivider(inset: BrandMetrics.rowArtwork + BrandMetrics.cardContentSpacing) }
+                                HistoryRow(record: record, currentArtwork: isCurrent(record) ? model.artworkData : nil)
+                                    .contextMenu { rowMenu(for: record) }
+                            }
                         }
                     }
                 }
             }
         }
-        .padding(BrandMetrics.cardPadding)
-        .auraCard(elevated: true)
     }
 
-    private var filteredRecords: [ActivityRecord] {
-        let cutoff = period.cutoff(from: .now)
-        return records.filter { record in
-            let matchesPeriod = cutoff.map { record.startedAt >= $0 } ?? true
-            let matchesOutcome: Bool =
-                switch outcome {
-                case .all: true
-                case .played: record.outcomeLabel == "Played"
-                case .listened: record.outcomeLabel == "Listened"
-                case .skipped: record.outcomeLabel == "Skipped"
+    @ViewBuilder
+    private func rowMenu(for record: ActivityRecord) -> some View {
+        if [.waiting, .notAccepted].contains(record.status) {
+            Button("Show in Pending Plays", systemImage: "tray.full") { model.navigate(to: .queue) }
+        }
+        DontScrobbleMenu(
+            title: record.title, artist: record.artist, platform: record.platformRaw.flatMap(PlaybackPlatform.init(rawValue:)))
+    }
+
+    private struct DayGroup {
+        let day: Date
+        var records: [ActivityRecord]
+    }
+
+    private func dayGroups(_ records: [ActivityRecord]) -> [DayGroup] {
+        let calendar = Calendar.current
+        var groups: [DayGroup] = []
+        for record in records {
+            let day = calendar.startOfDay(for: record.startedAt)
+            if groups.last?.day == day {
+                groups[groups.count - 1].records.append(record)
+            } else {
+                groups.append(DayGroup(day: day, records: [record]))
+            }
+        }
+        return groups
+    }
+
+    private func dayTitle(_ day: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        if let days = calendar.dateComponents([.day], from: day, to: calendar.startOfDay(for: .now)).day, days < 7 {
+            return day.formatted(.dateTime.weekday(.wide))
+        }
+        let isThisYear = calendar.isDate(day, equalTo: .now, toGranularity: .year)
+        let style = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day()
+        return day.formatted(isThisYear ? style : style.year())
+    }
+
+    // MARK: Last.fm
+
+    private var profileLibraryURL: URL? {
+        guard !model.lastFMUsername.isEmpty else { return nil }
+        return URL(string: "https://www.last.fm/user")?
+            .appending(path: model.lastFMUsername).appending(path: "library")
+    }
+
+    private var lastFMRemoteSection: some View {
+        let tracks = filteredRemoteTracks
+        return AuraSection(
+            title: tab == .lastFM ? "Recent scrobbles" : "From Last.fm",
+            detail: "Includes listens recorded outside Aura."
+        ) {
+            if !hasLastFMConnection {
+                AuraEmptyState(
+                    symbol: "person.crop.circle.badge.questionmark",
+                    title: "Last.fm isn’t connected",
+                    message: "Authorize Last.fm to see scrobbles from your phone and other devices."
+                ) {
+                    Button("Open Last.fm Settings") { model.openSettings(.lastFM) }
+                        .auraButton(prominent: true)
                 }
+                .auraSurface()
+            } else if model.lastFMHistoryNeedsPro, tracks.isEmpty {
+                AuraEmptyState(
+                    symbol: "lock",
+                    title: "Last.fm limits this list to Pro",
+                    message:
+                        "Last.fm only shares recent scrobbles when the owner of the API key has a Pro subscription. Scrobbling uses a separate request."
+                ) {
+                    if let url = profileLibraryURL {
+                        Link("View Scrobbles on Last.fm", destination: url)
+                            .auraButton(prominent: true)
+                    }
+                }
+                .auraSurface()
+            } else if let error = model.lastFMRemoteTracksError, tracks.isEmpty {
+                AuraEmptyState(symbol: "exclamationmark.triangle", title: "Couldn’t load Last.fm", message: error)
+                    .auraSurface()
+            } else if tracks.isEmpty {
+                AuraEmptyState(
+                    symbol: "magnifyingglass",
+                    title: model.lastFMRemoteTracksLoading ? "Loading Last.fm…" : "No matching scrobbles",
+                    message: searchText.isEmpty ? "Finished scrobbles from Last.fm will show here." : "Try a different search."
+                )
+                .auraSurface()
+            } else {
+                RowGroup {
+                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                        if index > 0 { RowDivider(inset: BrandMetrics.rowArtwork + BrandMetrics.cardContentSpacing) }
+                        LastFMRemoteHistoryRow(track: track)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Data
+
+    private var summary: ListeningSummary { ListeningSummary(records: periodAndSearchRecords) }
+    private var extendedInsights: ExtendedListeningInsights {
+        ExtendedListeningInsights(records: records, range: range)
+    }
+
+    private func periodComparisonDetail(_ insights: ExtendedListeningInsights) -> String {
+        guard let earlier = range.comparisonName else { return "Totals across all listening history on this Mac." }
+        if insights.comparison.listenDelta == nil { return "There is nothing from \(earlier) to compare with." }
+        return "Changes are against \(earlier)."
+    }
+
+    private func comparison(_ delta: Int?) -> StatBand.Delta? {
+        guard let delta else { return nil }
+        return StatBand.Delta(value: delta)
+    }
+
+    /// Records matching the shared period and search controls. Overview and Insights read from this.
+    private var periodAndSearchRecords: [ActivityRecord] {
+        let bounds = range.bounds()
+        return records.filter { record in
+            let matchesPeriod = bounds.contains(record.startedAt)
             let matchesSearch =
                 searchText.isEmpty
                 || [record.title, record.artist, record.album ?? ""]
                     .contains { $0.localizedCaseInsensitiveContains(searchText) }
-            return matchesPeriod && matchesOutcome && matchesSearch
+            return matchesPeriod && matchesSearch
+        }
+    }
+
+    /// Activity-tab records: the shared controls plus the Activity-only status filter.
+    private var filteredRecords: [ActivityRecord] {
+        guard let status else { return periodAndSearchRecords }
+        return periodAndSearchRecords.filter { $0.status == status }
+    }
+
+    /// What "Export Local History" writes: local Aura records only, never Last.fm scrobbles, using the
+    /// current period/search filters (plus the status filter where it is visible). The Last.fm tab shows
+    /// no local rows, so nothing is exportable there.
+    private var exportableRecords: [ActivityRecord] {
+        switch tab {
+        case .activity: filteredRecords
+        case .overview, .insights: periodAndSearchRecords
+        case .lastFM, .review: []
         }
     }
 
@@ -565,233 +642,265 @@ struct ListeningHistoryView: View {
         record.title == model.snapshot.track?.title && record.artist == model.snapshot.track?.artist
     }
 
-    private func comparisonText(_ delta: Int?) -> String {
-        guard period != .all, let delta else { return "" }
-        return delta == 0 ? "Same as prior" : "\(delta > 0 ? "+" : "")\(delta) vs prior"
-    }
-
-    private func exportVisibleHistory() {
-        exportDocument = HistoryCSVDocument(text: HistoryCSVExporter.csv(records: filteredRecords))
+    private func exportLocalHistory() {
+        exportDocument = HistoryCSVDocument(text: HistoryCSVExporter.csv(records: exportableRecords))
         showingExporter = true
     }
 }
 
-enum HistorySourceFilter: String, CaseIterable, Identifiable {
-    case local = "This Mac"
-    case lastFM = "Last.fm"
-    case combined = "Combined"
-    var id: Self { self }
-}
-
-private enum HistoryViewMode: String, CaseIterable, Identifiable {
+private enum HistoryTab: String, CaseIterable, Identifiable {
     case overview = "Overview"
     case insights = "Insights"
+    case review = "Year"
     case activity = "Activity"
+    case lastFM = "Last.fm"
 
     var id: Self { self }
-    var symbol: String {
+
+    var pageTitle: String {
         switch self {
-        case .overview: "rectangle.grid.2x2"
-        case .insights: "chart.xyaxis.line"
-        case .activity: "list.bullet"
+        case .overview: "Your listening"
+        case .insights: "Insights"
+        case .review: "Year in review"
+        case .activity: "Activity"
+        case .lastFM: "Last.fm"
         }
     }
 }
 
-private struct LastFMRemoteHistoryRow: View {
-    let track: LastFMRemoteTrack
+// MARK: - Components
+
+/// Reads the page's accent where it is drawn. The page itself sets that color, so
+/// it cannot read it from its own environment.
+private struct PageAccent<Content: View>: View {
+    @ViewBuilder let content: (Color) -> Content
     @Environment(\.appTheme) private var theme
 
-    var body: some View {
-        HStack(spacing: BrandMetrics.gridSpacing) {
-            remoteArtwork
-            VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
-                HStack(spacing: BrandSpacing.sm) {
-                    Text(track.title)
-                        .font(.headline)
-                        .lineLimit(1)
-                    if track.isNowPlaying {
-                        Text("Now")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(theme.primaryColor)
-                            .padding(.horizontal, BrandMetrics.capsuleHorizontal)
-                            .padding(.vertical, BrandMetrics.capsuleVertical)
-                            .background(theme.primaryColor.opacity(0.12), in: .capsule)
-                    }
-                }
-                Text(track.artist)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if let album = track.album, !album.isEmpty {
-                    Text(album)
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: BrandSpacing.xs) {
-                Label("Last.fm", systemImage: "dot.radiowaves.left.and.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(theme.primaryColor)
-                    .padding(.horizontal, BrandMetrics.capsuleHorizontal)
-                    .padding(.vertical, BrandMetrics.capsuleVertical)
-                    .background(theme.primaryColor.opacity(0.11), in: .capsule)
-                if let listenedAt = track.listenedAt {
-                    Text(listenedAt, format: .dateTime.month(.abbreviated).day().hour().minute())
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                } else if track.isNowPlaying {
-                    Text("Playing now")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: BrandMetrics.rowTrailingColumn, alignment: .trailing)
-        }
-        .padding(.vertical, BrandSpacing.sm)
-        .contentShape(.rect)
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder
-    private var remoteArtwork: some View {
-        if let url = track.imageURL {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                case .failure:
-                    remotePlaceholder
-                case .empty:
-                    ZStack {
-                        remotePlaceholder
-                        ProgressView().controlSize(.mini)
-                    }
-                @unknown default:
-                    remotePlaceholder
-                }
-            }
-            .frame(width: 50, height: 50)
-            .clipShape(.rect(cornerRadius: BrandRadius.xs, style: .continuous))
-        } else {
-            remotePlaceholder
-                .frame(width: 50, height: 50)
-                .clipShape(.rect(cornerRadius: BrandRadius.xs, style: .continuous))
-        }
-    }
-
-    private var remotePlaceholder: some View {
-        ZStack {
-            LinearGradient(
-                colors: [theme.darkBackground, theme.primaryColor.opacity(0.45)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            BrandMark().padding(BrandSpacing.sm)
-        }
-    }
+    var body: some View { content(theme.primaryColor) }
 }
 
-private struct ComparisonHistoryMetric: View {
-    let title: String
-    let value: String
-    let comparison: String
-    let symbol: String
-    let tint: Color
-    var body: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            HStack {
-                MetricIcon(symbol: symbol, tint: tint)
-                Spacer()
-                if !comparison.isEmpty {
-                    Text(comparison)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
-                Text(value)
-                    .font(.title.bold())
-                    .monospacedDigit()
-                Text(title)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
-        .padding(BrandMetrics.cardPadding)
-        .auraCard()
-        .accessibilityElement(children: .combine)
+/// The headline numbers for a period, set straight on the page.
+private struct StatBand: View {
+    struct Delta {
+        let value: Int
     }
-}
 
-private struct RankedInsightCard: View {
-    let title: String
-    let items: [RankedListen]
-    @Environment(\.appTheme) private var theme
+    struct Item: Identifiable {
+        let label: String
+        let value: String
+        let delta: Delta?
+        var help: String?
+        var id: String { label }
+    }
+
+    let items: [Item]
+    let footnote: String
+
     var body: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            Label(title, systemImage: title == "Top Tracks" ? "music.note" : "square.stack")
-                .font(.headline)
-            if items.isEmpty {
-                Text("No played tracks in this period.").foregroundStyle(.secondary)
-            } else {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    HStack(spacing: BrandSpacing.sm) {
-                        Text("\(index + 1)")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(index == 0 ? theme.primaryColor : .secondary)
-                            .frame(width: 18)
-                        VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
-                            Text(item.name)
-                                .font(.callout.weight(.medium))
-                                .lineLimit(1)
-                            if let detail = item.detail {
-                                Text(detail)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Spacer()
-                        Text(item.plays.formatted())
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: BrandSpacing.sm) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: BrandSpacing.xxl) {
+                    ForEach(items) { StatBlock(item: $0) }
+                }
+                Grid(alignment: .leading, horizontalSpacing: BrandSpacing.xxl, verticalSpacing: BrandSpacing.md) {
+                    GridRow {
+                        ForEach(items.prefix(2)) { StatBlock(item: $0) }
+                    }
+                    GridRow {
+                        ForEach(items.dropFirst(2)) { StatBlock(item: $0) }
                     }
                 }
             }
+            Text(footnote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(BrandMetrics.cardPadding)
-        .auraCard()
     }
 }
 
-private struct HistoryMetric: View {
-    let title: String
-    let value: String
-    let symbol: String
-    let tint: Color
+private struct StatBlock: View {
+    let item: StatBand.Item
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            HStack {
-                MetricIcon(symbol: symbol, tint: tint)
-                Spacer()
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Text(item.label)
+                    .auraLabel()
+                    .fixedSize()
+                if item.help != nil {
+                    Image(systemName: "info.circle")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
             }
-            VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
-                Text(value)
-                    .font(.title.bold())
-                    .monospacedDigit()
+            Text(item.value)
+                .font(BrandTypography.statValue)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+            Group {
+                if let delta = item.delta {
+                    Label(deltaText(delta.value), systemImage: deltaSymbol(delta.value))
+                        .foregroundStyle(delta.value > 0 ? theme.readablePrimary(for: colorScheme) : Color.secondary)
+                } else {
+                    Text(" ")
+                }
+            }
+            .font(.caption.weight(.semibold).monospacedDigit())
+        }
+        .help(item.help ?? "")
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(item.help ?? "")
+    }
+
+    private func deltaText(_ value: Int) -> String {
+        value == 0 ? "Same as before" : "\(abs(value).formatted()) \(value > 0 ? "more" : "fewer")"
+    }
+
+    private func deltaSymbol(_ value: Int) -> String {
+        value == 0 ? "equal" : (value > 0 ? "arrow.up.right" : "arrow.down.right")
+    }
+}
+
+struct ChartSurface<Content: View>: View {
+    let title: String
+    var caption: String?
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BrandSpacing.md) {
+            HStack(alignment: .firstTextBaseline) {
                 Text(title)
-                    .font(.callout.weight(.medium))
+                    .font(BrandTypography.groupTitle)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if let caption {
+                    Text(caption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            content
+        }
+        .padding(BrandMetrics.cardPaddingSpacious - 4)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .auraSurface()
+    }
+}
+
+/// A ranking with the covers of what was played.
+struct RankedList: View {
+    let items: [RankedListen]
+    /// Where covers come from, and how a play belongs to an item.
+    let plays: [ActivityRecord]
+    let matches: (ActivityRecord, RankedListen) -> Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: BrandSpacing.sm) {
+            ForEach(items) { item in
+                HStack(spacing: BrandMetrics.cardContentSpacing) {
+                    CoverOf(plays: plays, size: BrandMetrics.rowArtwork) { matches($0, item) }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.name).font(.callout.weight(.semibold))
+                        if let detail = item.detail {
+                            Text(detail).font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: BrandSpacing.sm)
+                    Text(item.plays.formatted())
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("\(item.plays.formatted()) listens")
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
+/// The cover of the newest matching play that has one.
+struct CoverOf: View {
+    let plays: [ActivityRecord]
+    let size: CGFloat
+    var onLoad: (NSImage?) -> Void = { _ in }
+    let matches: (ActivityRecord) -> Bool
+
+    var body: some View {
+        if let play = Self.play(in: plays, where: matches) {
+            StoredCover(play: play, size: size, onLoad: onLoad)
+        } else {
+            ArtworkView(image: nil, size: size)
+        }
+    }
+
+    /// Reading artwork loads it from disk, so this gives up after a few plays.
+    static func play(in plays: [ActivityRecord], where matches: (ActivityRecord) -> Bool) -> ActivityRecord? {
+        plays.lazy.filter(matches).prefix(4).first { $0.artworkData != nil }
+    }
+}
+
+/// Opens a listening page: the most played artist, large, and the next few beside.
+struct TopArtists: View {
+    let artists: [RankedListen]
+    let plays: [ActivityRecord]
+    var onLoad: (NSImage?) -> Void = { _ in }
+
+    var body: some View {
+        if let first = artists.first {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: BrandSpacing.xxl) {
+                    lead(first, size: 200).frame(minWidth: 400, idealWidth: 400, maxWidth: .infinity, alignment: .leading)
+                    if artists.count > 1 { rest.frame(width: 280) }
+                }
+                VStack(alignment: .leading, spacing: BrandSpacing.lg) {
+                    lead(first, size: 128)
+                    rest
+                }
+            }
+            .padding(.bottom, BrandSpacing.sm)
+        }
+    }
+
+    private func lead(_ artist: RankedListen, size: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: BrandSpacing.lg) {
+            CoverOf(plays: plays, size: size, onLoad: onLoad) { $0.artist == artist.name }
+                .id(artist.name)
+                .shadow(color: .black.opacity(0.3), radius: 22, y: 12)
+            VStack(alignment: .leading, spacing: BrandSpacing.xs) {
+                Text("Most played artist").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                Text(artist.name)
+                    .font(BrandTypography.pageTitle)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.6)
+                Text(artist.plays == 1 ? "1 listen" : "\(artist.plays.formatted()) listens")
+                    .font(.title3)
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
-        .padding(BrandMetrics.cardPadding)
-        .auraCard()
+        .accessibilityElement(children: .combine)
+    }
+
+    private var rest: some View {
+        RankedList(items: Array(artists.dropFirst().prefix(4)), plays: plays) { $0.artist == $1.name }
+    }
+}
+
+struct RecapFact: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .auraLabel()
+            Text(value)
+                .font(.callout.weight(.medium))
+                .lineLimit(2)
+        }
         .accessibilityElement(children: .combine)
     }
 }
@@ -799,124 +908,143 @@ private struct HistoryMetric: View {
 private struct HistoryRow: View {
     let record: ActivityRecord
     let currentArtwork: Data?
+
     var body: some View {
-        HStack(spacing: BrandMetrics.gridSpacing) {
-            ArtworkView(data: currentArtwork ?? record.artworkData, size: 50)
-            VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
-                Text(record.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(record.artist)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if let album = record.album, !album.isEmpty {
-                    Text(album)
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+        HStack(spacing: BrandMetrics.cardContentSpacing) {
+            ArtworkView(data: currentArtwork ?? record.artworkData, size: BrandMetrics.rowArtwork)
+            // In a narrow window the status moves under the song, so neither is cut off.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: BrandSpacing.sm) {
+                    song.frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity, alignment: .leading)
+                    status(alignment: .trailing)
                 }
+                VStack(alignment: .leading, spacing: BrandSpacing.xs) {
+                    song
+                    status(alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Spacer()
-            VStack(alignment: .trailing, spacing: BrandSpacing.xs) {
-                OutcomeLabel(outcome: record.outcomeLabel)
-                Text(record.startedAt, format: .dateTime.month(.abbreviated).day().hour().minute())
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            .frame(width: BrandMetrics.rowTrailingColumn, alignment: .trailing)
+            Text(record.startedAt, format: .dateTime.hour().minute())
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .frame(width: 64, alignment: .trailing)
         }
-        .padding(.vertical, BrandSpacing.sm)
+        .padding(.vertical, BrandSpacing.xs + 2)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
-}
 
-private struct HistorySectionHeader: View {
-    let title: String
-    let detail: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
-            Text(title)
-                .font(.title3.bold())
-            Text(detail)
+    private var song: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(record.title)
+                .font(.callout.weight(.semibold))
+                .lineLimit(1)
+            Text([record.artist, record.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
-        .accessibilityElement(children: .combine)
     }
-}
 
-private struct MetricIcon: View {
-    let symbol: String
-    let tint: Color
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.callout.weight(.semibold))
-            .foregroundStyle(tint)
-            .frame(width: BrandMetrics.tileMedium, height: BrandMetrics.tileMedium)
-            .background(tint.opacity(0.12), in: .rect(cornerRadius: BrandRadius.tile(BrandMetrics.tileMedium), style: .continuous))
-            .accessibilityHidden(true)
-    }
-}
-
-private struct RecapValue: View {
-    let value: String
-    let label: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
-            Text(value).font(.title2.bold().monospacedDigit())
-            Text(label).font(.caption).foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct PlatformListenRow: View {
-    let item: PlatformListenCount
-    let total: Int
-    @Environment(\.appTheme) private var theme
-
-    var body: some View {
-        VStack(spacing: BrandSpacing.xs) {
-            HStack {
-                Text(item.platform)
-                    .font(.callout.weight(.medium))
-                Spacer()
-                Text(item.plays.formatted())
-                    .font(.callout.monospacedDigit())
+    private func status(alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
+            PlayStatusLabel(status: record.status)
+            if let reason = record.statusReason {
+                Text(reason)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            ProgressView(value: Double(item.plays), total: Double(total))
-                .tint(theme.primaryColor)
-                .controlSize(.small)
         }
-        .accessibilityElement(children: .combine)
+        .fixedSize()
+        .help(record.status.help)
     }
 }
 
-private struct OutcomeLabel: View {
-    let outcome: String
+private struct LastFMRemoteHistoryRow: View {
+    let track: LastFMRemoteTrack
     @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Label(outcome, systemImage: symbol)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, BrandMetrics.capsuleHorizontal)
-            .padding(.vertical, BrandMetrics.capsuleVertical)
-            .background(tint.opacity(0.11), in: .capsule)
+        HStack(spacing: BrandMetrics.cardContentSpacing) {
+            remoteArtwork
+            VStack(alignment: .leading, spacing: 1) {
+                Text(track.title)
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                Text([track.artist, track.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: BrandSpacing.sm)
+            if track.isNowPlaying {
+                StatusPill(title: "Now", symbol: nil, tint: BrandColors.blush)
+            }
+            Group {
+                if let listenedAt = track.listenedAt {
+                    Text(listenedAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                } else if track.isNowPlaying {
+                    Text("Playing")
+                }
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .frame(width: BrandMetrics.rowTrailingColumn, alignment: .trailing)
+        }
+        .padding(.vertical, BrandSpacing.xs + 2)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
     }
 
-    private var symbol: String {
-        outcome == "Skipped" ? "forward.fill" : "checkmark"
+    @ViewBuilder
+    private var remoteArtwork: some View {
+        let size = BrandMetrics.rowArtwork
+        Group {
+            if let url = track.imageURL {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image): image.resizable().scaledToFill()
+                    default: remotePlaceholder
+                    }
+                }
+            } else {
+                remotePlaceholder
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(.rect(cornerRadius: ArtworkView.cornerRadius(for: size), style: .continuous))
     }
 
-    private var tint: Color {
-        outcome == "Skipped" ? BrandColors.neutral : theme.primaryColor
+    private var remotePlaceholder: some View {
+        ZStack {
+            theme.primaryColor.opacity(0.12)
+            BrandMark().padding(BrandSpacing.sm)
+        }
+    }
+}
+
+/// A status in words. Only a play that needs something is given a color, so a long
+/// list stays calm.
+private struct PlayStatusLabel: View {
+    let status: PlayStatus
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: status.symbol).imageScale(.small)
+            Text(status.rawValue)
+        }
+        .font(.callout)
+        .foregroundStyle(tint)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var tint: AnyShapeStyle {
+        switch status {
+        case .waiting: AnyShapeStyle(BrandColors.warning)
+        case .notAccepted: AnyShapeStyle(BrandColors.error)
+        case .scrobbled, .notScrobbled, .skipped, .stoppedEarly, .unknown: AnyShapeStyle(.secondary)
+        }
     }
 }
 

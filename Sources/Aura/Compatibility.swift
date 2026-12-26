@@ -1,97 +1,48 @@
 import SwiftUI
 
 extension View {
-    func auraCard(elevated: Bool = false) -> some View {
-        modifier(AuraCardModifier(elevated: elevated))
+    /// The one surface: a soft fill that lets the page's color through. It has no
+    /// outline and no glow, so covers stay the brightest thing on a page.
+    func auraSurface(radius: CGFloat = BrandRadius.md) -> some View {
+        background(.primary.opacity(0.06), in: .rect(cornerRadius: radius, style: .continuous))
     }
 
-    @ViewBuilder
     func auraButton(prominent: Bool = false) -> some View {
-        if #available(macOS 26, *) {
-            if prominent {
-                buttonStyle(.glassProminent)
-            } else {
-                buttonStyle(.glass)
-            }
-        } else {
-            if prominent { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered) }
-        }
+        modifier(AuraButtonModifier(prominent: prominent))
     }
 
+    /// The page canvas: the theme's canvas color, lit softly from the top
+    /// corner. One light source, never a pattern of blobs.
     func auraPanelBackground() -> some View {
         modifier(AuraPanelBackground())
     }
 
-    func auraSidebarChrome() -> some View {
-        modifier(AuraSidebarChrome())
-    }
-
-    func auraHeroGlow(active: Bool = true) -> some View {
-        modifier(AuraHeroGlowModifier(active: active))
+    /// The small label above a value.
+    func auraLabel() -> some View {
+        font(BrandTypography.label)
+            .foregroundStyle(.secondary)
     }
 }
 
-private struct AuraHeroGlowModifier: ViewModifier {
-    let active: Bool
-    @Environment(\.colorScheme) private var colorScheme
+private struct AuraButtonModifier: ViewModifier {
+    let prominent: Bool
     @Environment(\.appTheme) private var theme
 
     func body(content: Content) -> some View {
-        let elevation: BrandElevation = active ? .high : .low
-        return content.shadow(
-            color: elevation.color(tint: theme.primaryColor, scheme: colorScheme),
-            radius: elevation.radius,
-            y: elevation.y
-        )
-    }
-}
-
-private struct AuraCardModifier: ViewModifier {
-    let elevated: Bool
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.appTheme) private var theme
-
-    private var cornerRadius: CGFloat { elevated ? BrandRadius.lg : BrandRadius.md }
-
-    func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            content
-                .background(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(theme.surface(for: colorScheme, elevated: elevated))
-                )
-                .glassEffect(
-                    .regular.tint(theme.primaryColor.opacity(elevated ? 0.07 : 0.04)),
-                    in: .rect(cornerRadius: cornerRadius)
-                )
-                .shadow(
-                    color: elevated ? BrandElevation.low.color(tint: theme.primaryColor, scheme: colorScheme) : .clear,
-                    radius: elevated ? BrandElevation.low.radius : 0,
-                    y: elevated ? BrandElevation.low.y : 0
-                )
+        if prominent {
+            if #available(macOS 26, *) {
+                content.buttonStyle(.glassProminent).tint(theme.fillUnderWhite)
+            } else {
+                content.buttonStyle(.borderedProminent).tint(theme.fillUnderWhite)
+            }
+        } else if #available(macOS 26, *) {
+            // Glass takes on an inherited tint in the active window, which would
+            // fill every plain button with the accent under a white label.
+            content.buttonStyle(.glass).tint(nil as Color?)
         } else {
-            content
-                .background {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(fill)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                .strokeBorder(stroke, lineWidth: 1)
-                        )
-                        .shadow(
-                            color: elevated ? BrandElevation.low.color(tint: theme.primaryColor, scheme: colorScheme) : .clear,
-                            radius: elevated ? BrandElevation.low.radius : 0,
-                            y: elevated ? BrandElevation.low.y : 0
-                        )
-                }
+            content.buttonStyle(.bordered).tint(nil as Color?)
         }
     }
-
-    private var fill: some ShapeStyle {
-        AnyShapeStyle(theme.surface(for: colorScheme, elevated: elevated))
-    }
-
-    private var stroke: Color { BrandColors.hairline }
 }
 
 private struct AuraPanelBackground: ViewModifier {
@@ -101,58 +52,21 @@ private struct AuraPanelBackground: ViewModifier {
     func body(content: Content) -> some View {
         content.background {
             ZStack {
-                if colorScheme == .dark {
-                    LinearGradient(
-                        colors: [theme.darkBackground, theme.darkBackground.opacity(0.92), .black], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    LinearGradient(
-                        colors: [theme.primaryColor.opacity(0.14), .clear, theme.secondaryColor.opacity(0.08)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                } else {
-                    LinearGradient(colors: [theme.lightBackground, .white.opacity(0.9)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    LinearGradient(
-                        colors: [theme.secondaryColor.opacity(0.10), .clear, theme.primaryColor.opacity(0.08)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                }
-                Circle()
-                    .fill(theme.secondaryColor.opacity(colorScheme == .dark ? 0.10 : 0.07))
-                    .frame(width: 260, height: 260)
-                    .blur(radius: 50)
-                    .offset(x: -130, y: -180)
-                Circle()
-                    .fill(theme.primaryColor.opacity(colorScheme == .dark ? 0.10 : 0.06))
-                    .frame(width: 320, height: 320)
-                    .blur(radius: 70)
-                    .offset(x: 180, y: 180)
+                theme.canvas(for: colorScheme)
+                RadialGradient(
+                    colors: [theme.secondaryColor.opacity(colorScheme == .dark ? 0.12 : 0.10), .clear],
+                    center: .topTrailing,
+                    startRadius: 0,
+                    endRadius: 720
+                )
+                RadialGradient(
+                    colors: [theme.primaryColor.opacity(colorScheme == .dark ? 0.08 : 0.05), .clear],
+                    center: .bottomLeading,
+                    startRadius: 0,
+                    endRadius: 640
+                )
             }
             .ignoresSafeArea()
         }
-    }
-}
-
-private struct AuraSidebarChrome: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.appTheme) private var theme
-
-    func body(content: Content) -> some View {
-        content
-            .background {
-                ZStack {
-                    if colorScheme == .dark {
-                        theme.darkBackground
-                    } else {
-                        theme.lightBackground
-                    }
-                    LinearGradient(
-                        colors: [theme.secondaryColor.opacity(0.10), .clear, theme.primaryColor.opacity(0.08)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                }
-                .ignoresSafeArea()
-            }
     }
 }

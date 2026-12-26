@@ -10,10 +10,20 @@ struct AuraApp: App {
     @State private var updateManager = UpdateManager()
 
     init() {
+        let opened = Self.openModel()
+        _model = State(initialValue: opened)
+        // Music detection must not depend on a window: at login, Aura may run
+        // for days with only its menu-bar icon.
+        AppDelegate.startAfterLaunch = { opened.start() }
+        // Quitting waits for this, so the play in progress is recorded first.
+        AppDelegate.finishBeforeQuit = { await opened.finishShutdown() }
+    }
+
+    private static func openModel() -> AppModel {
         let launchInDemoMode = CommandLine.arguments.contains("--demo")
         do {
             let store = try PersistenceStore()
-            _model = State(initialValue: AppModel(store: store, launchInDemoMode: launchInDemoMode))
+            return AppModel(store: store, launchInDemoMode: launchInDemoMode)
         } catch {
             do {
                 let store = try PersistenceStore(inMemory: true)
@@ -21,7 +31,7 @@ struct AuraApp: App {
                 fallback.usingTemporaryStore = true
                 fallback.persistenceIssue =
                     "Aura could not open its local database. It is running with temporary data so the original store remains untouched. \(Redactor.redact(error.localizedDescription))"
-                _model = State(initialValue: fallback)
+                return fallback
             } catch {
                 fatalError("Aura could not create a recovery data store: \(Redactor.redact(error.localizedDescription))")
             }
@@ -34,9 +44,11 @@ struct AuraApp: App {
                 DashboardView()
                     .environment(model)
                     .environment(updateManager)
+                    .modifier(AuraDeepLinkHandler(model: model))
             }
         }
-        .defaultSize(width: 980, height: 680)
+        .defaultSize(width: 1100, height: 760)
+        .handlesExternalEvents(matching: [AuraDeepLink.scheme])
         .modelContainer(model.store.container)
 
         MenuBarExtra {
@@ -54,10 +66,10 @@ struct AuraApp: App {
 
         Settings {
             ThemedSceneRoot(preferences: model.preferences) {
-                SettingsView()
+                SettingsWindowView()
                     .environment(model)
                     .environment(updateManager)
-                    .frame(minWidth: 780, minHeight: 560)
+                    .frame(minWidth: 620, idealWidth: 680, minHeight: 520, idealHeight: 640)
             }
         }
         .modelContainer(model.store.container)
@@ -118,6 +130,43 @@ extension NSApplication {
     }
 }
 
+/// Deep links into the Mac app, such as `aura://now-playing` from the widget.
+enum AuraDeepLink: Equatable {
+    static let scheme = "aura"
+
+    case nowPlaying
+
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == Self.scheme else { return nil }
+        // Accept both `aura://now-playing` (host) and `aura:now-playing` (path).
+        let target = (url.host() ?? url.path()).trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        switch target {
+        case "now-playing": self = .nowPlaying
+        default: return nil
+        }
+    }
+}
+
+private struct AuraDeepLinkHandler: ViewModifier {
+    @Environment(\.openWindow) private var openWindow
+    let model: AppModel
+
+    func body(content: Content) -> some View {
+        content
+            // Reuse the existing dashboard window instead of opening a new one per link.
+            .handlesExternalEvents(preferring: [AuraDeepLink.scheme], allowing: ["*"])
+            .onOpenURL { url in
+                guard let link = AuraDeepLink(url: url) else { return }
+                switch link {
+                case .nowPlaying:
+                    model.commandPalettePresented = false
+                    model.navigate(to: .nowPlaying)
+                }
+                NSApp.showDashboard(using: openWindow)
+            }
+    }
+}
+
 private struct ThemedSceneRoot<Content: View>: View {
     let preferences: Preferences
     @ViewBuilder let content: Content
@@ -138,7 +187,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         UNUserNotificationCenter.current().delegate = self
+        Self.startAfterLaunch?()
     }
+
+    static var startAfterLaunch: (() -> Void)?
+
+    static var finishBeforeQuit: (() async -> Void)?
+    private var isFinishing = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let finish = Self.finishBeforeQuit else { return .terminateNow }
+        guard !isFinishing else { return .terminateLater }
+        isFinishing = true
+        var replied = false
+        func reply() {
+            guard !replied else { return }
+            replied = true
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        Task { @MainActor in
+            await finish()
+            reply()
+        }
+        // Never hold up a quit, logout, or update if something is stuck.
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            reply()
+        }
+        return .terminateLater
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 

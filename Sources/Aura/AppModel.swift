@@ -31,6 +31,7 @@ final class AppModel {
     var persistenceIssue: String?
     var usingTemporaryStore = false
     var persistenceRecoveryStatus = ""
+    var historyRecovery: HistoryRecoveryState = .idle
     var diagnosticCopyStatus = ""
     var verificationExportStatus = ""
     var onboardingPresented: Bool
@@ -48,15 +49,24 @@ final class AppModel {
     var lastFMRemoteTracks: [LastFMRemoteTrack] = []
     var lastFMRemoteTracksUpdatedAt: Date?
     var lastFMRemoteTracksError: String?
+    var lastFMHistoryNeedsPro = false
+    var lastFMApproval = LastFMApproval.idle
+    @ObservationIgnored private var approvalTask: Task<Void, Never>?
     var lastFMRemoteTracksLoading = false
     let preferences: Preferences
 
+    /// The newest reading, updated on every poll. `snapshot` and `activeSession`
+    /// change only when a view would look different, so windows are not redrawn
+    /// once per poll. Progress bars advance on their own between changes.
+    @ObservationIgnored private var latestSnapshot = PlaybackSnapshot(track: nil, state: .stopped, position: 0, observedAt: .now, confidence: .high)
+    @ObservationIgnored private var latestSession: PlaybackSession?
+    @ObservationIgnored private var metricsPublishedAt = Date.distantPast
     @ObservationIgnored let store: PersistenceStore
     @ObservationIgnored private let clock: any AppClock
     @ObservationIgnored private let credentials = CredentialStore()
-    @ObservationIgnored private lazy var monitor = PlaybackMonitor(credentials: credentials, clock: clock)
+    @ObservationIgnored private let monitor: PlaybackMonitor
     @ObservationIgnored private let tracker = PlaybackSessionTracker()
-    @ObservationIgnored private lazy var artwork = ArtworkService(clock: clock)
+    @ObservationIgnored private let artwork: ArtworkService
     @ObservationIgnored private let notifications: NotificationCoordinator
     @ObservationIgnored private lazy var discord = DiscordPresenceClient(applicationID: preferences.discordApplicationID)
     @ObservationIgnored private lazy var lastFM = LastFMClient(credentials: credentials, clock: clock)
@@ -66,9 +76,14 @@ final class AppModel {
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
     @ObservationIgnored private var privacyTask: Task<Void, Never>?
     @ObservationIgnored private var pendingScrobbleSessionIDs: Set<UUID> = []
+    /// Why a play that passed the threshold was not approved for Last.fm.
+    @ObservationIgnored private var heldScrobbles: [UUID: ScrobbleNote] = [:]
     @ObservationIgnored private var sectionObserver: NSObjectProtocol?
     @ObservationIgnored private var privateModeIntentObserver: NSObjectProtocol?
-    @ObservationIgnored private var terminationObserver: NSObjectProtocol?
+    @ObservationIgnored private var shutdownTask: Task<Void, Never>?
+    @ObservationIgnored private let checkpoints: SessionCheckpointStore?
+    @ObservationIgnored private var lastCheckpointAt = Date.distantPast
+    @ObservationIgnored private var maintenanceTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
 
     init(
@@ -76,12 +91,17 @@ final class AppModel {
         preferences: Preferences = .shared,
         notifications: NotificationCoordinator = NotificationCoordinator(),
         clock: any AppClock = SystemAppClock(),
-        launchInDemoMode: Bool = false
+        launchInDemoMode: Bool = false,
+        playbackMonitor: PlaybackMonitor? = nil,
+        artworkService: ArtworkService? = nil
     ) {
         self.store = store
+        self.checkpoints = store.storeURL.map(SessionCheckpointStore.init(storeURL:))
         self.preferences = preferences
         self.notifications = notifications
         self.clock = clock
+        self.monitor = playbackMonitor ?? PlaybackMonitor(credentials: credentials, clock: clock)
+        self.artwork = artworkService ?? ArtworkService(clock: clock)
         demoModeEnabled = launchInDemoMode
         onboardingPresented = launchInDemoMode ? false : !preferences.onboardingComplete
         discordStatus = preferences.discordEnabled ? .inactive : .disabled
@@ -114,13 +134,6 @@ final class AppModel {
                 }
             }
         }
-        terminationObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.shutdown() }
-        }
     }
 
     func start() {
@@ -137,7 +150,13 @@ final class AppModel {
             }
         }
         queue.onSubmitted = { [weak self] duplicateKey in
-            Task { @MainActor in self?.markSessionSubmitted(duplicateKey: duplicateKey) }
+            self?.markSessionSubmitted(duplicateKey: duplicateKey)
+            if self?.lastFMStatus != .connected { self?.lastFMStatus = .connected }
+        }
+        queue.onConnectionIssue = { [weak self] error in self?.updateLastFMStatus(for: error) }
+        queue.canSubmit = { [weak self] in
+            guard let self else { return false }
+            return self.started && self.preferences.lastFMEnabled && self.allowsExternalPublishing
         }
         queue.onCapacity = { [weak self] message in
             Task { @MainActor in
@@ -149,19 +168,26 @@ final class AppModel {
             }
         }
         store.onError = { [weak self] error in self?.persistenceIssue = error.localizedDescription }
+        store.rearmScrobblesAbandonedByAttemptLimit(now: clock.now)
+        store.settleSentPlays()
         queue.start()
         monitoringTask = Task {
+            await restoreCheckpoint()
             await monitor.setEnabledProviders(preferences.enabledPlaybackProviders)
             await monitor.setProviderPriority(preferences.playbackProviderOrder)
             await monitor.setDemoModeEnabled(demoModeEnabled)
             let stream = await monitor.snapshots()
             for await update in stream {
                 let value = update.playback
-                let changedTrack = snapshot.track?.identity != value.track?.identity
+                let changedTrack = latestSnapshot.track?.identity != value.track?.identity
                 let previousArtworkData = artworkData
-                snapshot = value
+                latestSnapshot = value
+                if Self.looksDifferent(value, from: snapshot) { snapshot = value }
                 WidgetSnapshotService.publish(value, isPrivate: isPrivate)
-                playbackPollMetrics = update.metrics
+                if value.observedAt.timeIntervalSince(metricsPublishedAt) >= IntegrationPolicy.metricsPublishInterval {
+                    metricsPublishedAt = value.observedAt
+                    playbackPollMetrics = update.metrics
+                }
                 applyProviderHealth(update.providerHealth)
                 if changedTrack {
                     artworkTask?.cancel()
@@ -178,18 +204,57 @@ final class AppModel {
                     await tracker.ingest(value),
                     finalizedArtworkData: changedTrack ? previousArtworkData : artworkData
                 )
+                await saveCheckpointIfNeeded(force: changedTrack)
                 // Publish the new metadata immediately. Artwork is allowed to arrive in a
                 // second update so a catalog lookup never delays the song transition.
                 await updateDiscord()
-                if changedTrack, !demoModeEnabled { await updateArtwork(for: value.track) }
+                if changedTrack, !demoModeEnabled {
+                    artworkTask = Task { [weak self = self] in
+                        await self?.updateArtwork(for: value.track)
+                    }
+                }
                 await updateOperationalNotifications()
             }
         }
         Task {
             await loadCredentials(); await queue.process()
         }
+        scheduleStorageMaintenance()
     }
 
+    /// Whether a reading differs from what views already show or work out for
+    /// themselves by advancing the position while playing.
+    nonisolated static func looksDifferent(_ next: PlaybackSnapshot, from shown: PlaybackSnapshot) -> Bool {
+        guard next.track == shown.track, next.state == shown.state, next.confidence == shown.confidence else { return true }
+        guard next.track != nil else { return false }
+        let elapsed = shown.state == .playing ? next.observedAt.timeIntervalSince(shown.observedAt) : 0
+        return abs(next.position - (shown.position + elapsed)) > 1.5
+    }
+
+    private func show(_ session: PlaybackSession, force: Bool = false) {
+        latestSession = session
+        let isSameStep =
+            activeSession.map {
+                $0.id == session.id && $0.track == session.track && $0.eligibility == session.eligibility
+                    && (session.eligibility != .listening || abs(session.accumulatedPlayTime - $0.accumulatedPlayTime) < 5)
+            } ?? false
+        if force || !isSameStep { activeSession = session }
+    }
+
+    /// Shrinks covers saved by earlier versions once, well after launch so it
+    /// never competes with startup. A marker beside the store records completion.
+    private func scheduleStorageMaintenance() {
+        guard !store.isInMemory, let storeURL = store.storeURL else { return }
+        let marker = storeURL.deletingLastPathComponent().appendingPathComponent(".history-artwork-compacted")
+        guard !FileManager.default.fileExists(atPath: marker.path) else { return }
+        maintenanceTask = Task { [store] in
+            try? await Task.sleep(for: .seconds(45))
+            guard !Task.isCancelled, await store.compactStoredArtwork() else { return }
+            try? Data().write(to: marker, options: .atomic)
+        }
+    }
+
+    /// Ends the play in progress and records it. Safe to call more than once.
     func shutdown() {
         guard started else { return }
         started = false
@@ -197,12 +262,37 @@ final class AppModel {
         artworkTask?.cancel()
         queue.stop()
         privacyTask?.cancel()
-        Task {
-            if let session = await tracker.shutdown() {
-                await MainActor.run { finalize(session, artworkData: artworkData) }
+        maintenanceTask?.cancel()
+        shutdownTask = Task {
+            if let session = await tracker.shutdown(at: clock.now) {
+                finalize(session, artworkData: artworkData)
             }
+            if demoModeEnabled { store.clearDemoActivity() }
+            await saveCheckpointIfNeeded(force: true)
+            WidgetSnapshotService.publishStopped(isPrivate: isPrivate, at: clock.now)
             await discord.clear(); await monitor.stop()
         }
+    }
+
+    /// Waits for `shutdown()` to finish so quitting cannot cut it short.
+    func finishShutdown() async {
+        shutdown()
+        await shutdownTask?.value
+    }
+
+    private func restoreCheckpoint() async {
+        // Demo playback must not end, or be mistaken for, a real play.
+        guard !demoModeEnabled, let saved = checkpoints?.load() else { return }
+        pendingScrobbleSessionIDs.formUnion(saved.approvedSessionIDs)
+        await tracker.restore(saved.tracker)
+    }
+
+    private func saveCheckpointIfNeeded(force: Bool) async {
+        guard let checkpoints, !demoModeEnabled else { return }
+        guard force || clock.now.timeIntervalSince(lastCheckpointAt) >= IntegrationPolicy.checkpointInterval else { return }
+        lastCheckpointAt = clock.now
+        guard let tracker = await tracker.checkpoint() else { checkpoints.remove(); return }
+        checkpoints.save(.init(tracker: tracker, approvedSessionIDs: pendingScrobbleSessionIDs))
     }
 
     var canControlPlayback: Bool {
@@ -211,25 +301,31 @@ final class AppModel {
 
     func performPlaybackControl(_ command: PlaybackControlCommand) {
         guard canControlPlayback, let platform = snapshot.track?.platform else { return }
-        Task.detached(priority: .userInitiated) {
-            SystemPlaybackController.perform(command, platform: platform)
-        }
+        control { await SystemPlaybackController.perform(command, platform: platform) }
     }
 
     func seekPlayback(to position: TimeInterval) {
         guard let platform = snapshot.track?.platform, canControlPlayback else { return }
-        Task.detached { _ = SystemPlaybackController.seek(to: position, platform: platform) }
+        control { await SystemPlaybackController.seek(to: position, platform: platform) }
     }
 
     func adjustPlaybackVolume(by amount: Int) {
         guard let platform = snapshot.track?.platform, canControlPlayback else { return }
-        Task.detached { _ = SystemPlaybackController.adjustVolume(by: amount, platform: platform) }
+        control { await SystemPlaybackController.adjustVolume(by: amount, platform: platform) }
+    }
+
+    /// Sends a command to the player, then reads the result back immediately.
+    private func control(_ command: @escaping @Sendable () async -> Bool) {
+        Task { [monitor] in
+            _ = await command()
+            await monitor.requestPoll()
+        }
     }
 
     func retryCurrentArtwork() {
         guard let track = snapshot.track else { return }
         artworkTask?.cancel()
-        artworkTask = Task { [weak self] in
+        artworkTask = Task { [weak self = self] in
             guard let self else { return }
             self.artworkLoadState = .loading
             await self.artwork.invalidateArtwork(for: track.identity)
@@ -245,16 +341,20 @@ final class AppModel {
         preferences.privateMode = true
         preferences.privateUntil = until
         schedulePrivacyExpiration()
-        WidgetSnapshotService.publish(snapshot, isPrivate: true)
+        WidgetSnapshotService.publish(latestSnapshot, isPrivate: true)
+        // Restart any cover search in progress so it stays on this Mac.
+        if snapshot.track != nil, artworkLoadState == .loading { reloadArtwork() }
         Task { await discord.clear() }
     }
 
     func endPrivateMode() {
         privacyTask?.cancel()
         preferences.privateMode = false; preferences.privateUntil = nil
-        WidgetSnapshotService.publish(snapshot, isPrivate: false)
+        WidgetSnapshotService.publish(latestSnapshot, isPrivate: false)
+        findMissingArtwork()
         Task {
             await updateDiscord(); await updateOperationalNotifications()
+            await queue.process()
         }
     }
 
@@ -269,27 +369,66 @@ final class AppModel {
             let storedKey = await credentials.value(for: .lastFMAPIKey)
             let storedSecret = await credentials.value(for: .lastFMSecret)
             hasStoredLastFMCredentials = storedKey?.isEmpty == false && storedSecret?.isEmpty == false
+            queue.resume()
             store.log("security", "Credentials updated")
         } catch { store.log("security", error.localizedDescription) }
     }
 
     func beginLastFMAuthorization() async {
         await saveCredentials()
-        do { NSWorkspace.shared.open(try await lastFM.beginAuthorization()); lastFMStatus = .connecting } catch { updateLastFMStatus(for: error) }
+        do {
+            NSWorkspace.shared.open(try await lastFM.beginAuthorization())
+            lastFMStatus = .connecting
+            waitForLastFMApproval()
+        } catch {
+            lastFMApproval = .failed(error.localizedDescription)
+            updateLastFMStatus(for: error)
+        }
     }
 
-    func completeLastFMAuthorization() async {
-        do {
-            lastFMUsername = try await lastFM.completeAuthorization()
-            preferences.lastFMEnabled = true
-            lastFMStatus = .connected
-            queue.start()
-            await queue.process()
-            await refreshLastFMRemoteHistory()
-        } catch { updateLastFMStatus(for: error) }
+    private func waitForLastFMApproval() {
+        approvalTask?.cancel()
+        lastFMApproval = .waiting
+        approvalTask = Task { [weak self, lastFM] in
+            do {
+                let name = try await lastFM.waitForApproval()
+                guard !Task.isCancelled else { return }
+                // Bring Aura back from the browser to show that it worked.
+                NSApp?.activate()
+                await self?.finishLastFMAuthorization(as: name)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.lastFMApproval = .failed(error.localizedDescription)
+                self?.showLastFMSignedOut()
+            }
+        }
+    }
+
+    func cancelLastFMAuthorization() {
+        approvalTask?.cancel()
+        lastFMApproval = .idle
+        showLastFMSignedOut()
+        Task { try? await credentials.remove(.lastFMAuthToken) }
+    }
+
+    private func showLastFMSignedOut() {
+        lastFMStatus = preferences.lastFMEnabled ? .authorizationExpired : .disabled
+    }
+
+    private func finishLastFMAuthorization(as name: String) async {
+        lastFMUsername = name
+        lastFMApproval = .idle
+        preferences.lastFMEnabled = true
+        lastFMStatus = .connected
+        queue.resume()
+        queue.start()
+        await queue.process()
+        await refreshLastFMRemoteHistory()
     }
 
     func disconnectLastFM() async {
+        approvalTask?.cancel()
+        lastFMApproval = .idle
         try? await credentials.remove(.lastFMAuthToken)
         try? await credentials.remove(.lastFMSessionKey)
         try? await credentials.remove(.lastFMUsername)
@@ -299,6 +438,7 @@ final class AppModel {
         lastFMRemoteTracks = []
         lastFMRemoteTracksUpdatedAt = nil
         lastFMRemoteTracksError = nil
+        lastFMHistoryNeedsPro = false
         store.log("lastfm", "Account disconnected")
     }
 
@@ -325,10 +465,17 @@ final class AppModel {
             lastFMRemoteTracks = tracks
             lastFMRemoteTracksUpdatedAt = clock.now
             lastFMRemoteTracksError = nil
+            lastFMHistoryNeedsPro = false
             if lastFMStatus != .connected { lastFMStatus = .connected }
         } catch {
+            let failure = error as? LastFMError
             lastFMRemoteTracksError = error.localizedDescription
-            updateLastFMStatus(for: error)
+            lastFMHistoryNeedsPro = failure?.requiresProSubscription == true
+            // Failing to read history says nothing about scrobbling unless the
+            // account or the connection is the cause.
+            if !lastFMHistoryNeedsPro, failure?.isAccountIssue == true || failure?.isConnectionIssue == true {
+                updateLastFMStatus(for: error)
+            }
         }
     }
 
@@ -364,8 +511,19 @@ final class AppModel {
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            preferences.launchAtLogin = enabled
         } catch { store.log("login", error.localizedDescription) }
+        syncLaunchAtLogin()
+    }
+
+    /// Shows what macOS will really do at login. The person can change it in
+    /// System Settings, and registering can fail.
+    func syncLaunchAtLogin() {
+        let isOn = [.enabled, .requiresApproval].contains(SMAppService.mainApp.status)
+        if preferences.launchAtLogin != isOn { preferences.launchAtLogin = isOn }
+    }
+
+    var queueHold: QueueHold? {
+        QueueHold.current(isPrivate: isPrivate, lastFMEnabled: preferences.lastFMEnabled, status: lastFMStatus)
     }
 
     private func loadCredentials() async {
@@ -383,14 +541,14 @@ final class AppModel {
         ytmDesktopStatus = await credentials.value(for: .ytmDesktopToken) == nil ? .disabled : .connected
     }
 
-    private func handle(
+    func handle(
         _ events: [PlaybackSessionTracker.Event],
         finalizedArtworkData: Data?
     ) async {
         for event in events {
             switch event {
             case .started(let session):
-                activeSession = session
+                show(session, force: true)
                 if preferences.lastFMEnabled && preferences.sendNowPlaying && allowsExternalPublishing
                     && scrobbleExclusionReason(for: session.track) == nil
                 {
@@ -399,15 +557,15 @@ final class AppModel {
                         do { try await self.lastFM.updateNowPlaying(session); self.lastFMStatus = .connected } catch { self.updateLastFMStatus(for: error) }
                     }
                 }
-            case .updated(let session): activeSession = session
+            case .updated(let session): show(session)
             // Reaching Last.fm's eligibility threshold marks the listen as ready, but
             // submitting while the same track is still "now playing" makes Last.fm
             // render duplicate rows. Submit once playback actually finishes instead.
             case .eligible(let session):
-                activeSession = session
-                if preferences.lastFMEnabled && allowsExternalPublishing
-                    && scrobbleExclusionReason(for: session.track) == nil
-                {
+                show(session, force: true)
+                if let note = scrobbleHold(for: session.track) {
+                    heldScrobbles[session.id] = note
+                } else {
                     pendingScrobbleSessionIDs.insert(session.id)
                 }
             case .finalized(let session): finalize(session, artworkData: finalizedArtworkData)
@@ -418,28 +576,49 @@ final class AppModel {
 
     private func finalize(_ session: PlaybackSession, artworkData: Data?) {
         let wasApprovedAtEligibility = pendingScrobbleSessionIDs.remove(session.id) != nil
+        let heldNote = heldScrobbles.removeValue(forKey: session.id)
         var session = session
-        if session.outcome == .played, wasApprovedAtEligibility,
-            preferences.lastFMEnabled, allowsExternalPublishing
-        {
+        session.scrobbleNote = session.unscrobbledNote
+        if session.outcome == .played, let note = scrobbleHold(for: session.track) {
+            session.scrobbleNote = note
+        } else if session.outcome == .played, !wasApprovedAtEligibility {
+            session.scrobbleNote = heldNote ?? .heldWhenItQualified
+        } else if session.outcome == .played {
             let admission = queue.enqueue(session)
             switch admission {
             case .accepted, .warning:
                 // Distinguish a play that entered the scrobble queue from one
                 // that stayed local. A rejected admission must remain `.played`
                 // because there is no durable record available to retry.
-                // `outcomeLabel` folds `.queued` back into "Played", so
-                // listening history is unaffected.
                 session.outcome = .queued
-            case .duplicate, .rejected:
+            case .rejected:
+                session.scrobbleNote = .queueFull
+            case .duplicate:
                 break
             }
         }
         activeSession = nil
+        latestSession = nil
         let isDemoSession = DemoPlaybackSequence.contains(
             persistentID: session.track.identity.persistentID
         )
         guard !isDemoSession || demoModeEnabled else { return }
+        // As a song ends, Music can show it back at the start for a moment before
+        // moving on. That is not a second play.
+        if session.accumulatedPlayTime < 5, session.outcome != .played, session.outcome != .queued,
+            let previous = recentSessions.first, previous.id != session.id, previous.track.identity == session.track.identity,
+            abs(session.startedAt.timeIntervalSince(previous.startedAt) - previous.accumulatedPlayTime) < 15
+        {
+            return
+        }
+        if let index = recentSessions.firstIndex(where: { $0.id == session.id }) {
+            // A resumed play: keep what already happened to it.
+            let earlier = recentSessions.remove(at: index)
+            if session.outcome == .played, earlier.outcome == .queued || earlier.outcome == .submitted {
+                session.outcome = earlier.outcome
+                session.scrobbleNote = nil
+            }
+        }
         recentSessions.insert(session, at: 0)
         if recentSessions.count > 200 { recentSessions.removeLast() }
         store.record(session, artworkData: artworkData)
@@ -456,15 +635,15 @@ final class AppModel {
 
     private func updateDiscord() async {
         guard preferences.discordEnabled, allowsExternalPublishing,
-            (snapshot.state == .playing || (snapshot.state == .paused && preferences.discordSharePaused)),
-            snapshot.confidence != .low, let session = activeSession
+            (latestSnapshot.state == .playing || (latestSnapshot.state == .paused && preferences.discordSharePaused)),
+            latestSnapshot.confidence != .low, let session = latestSession
         else {
             await discord.clear()
             await refreshDiscordIdleStatus()
             return
         }
         let presence = DiscordPresenceFactory.make(
-            session: session, snapshot: snapshot, preferences: preferences,
+            session: session, snapshot: latestSnapshot, preferences: preferences,
             artworkURL: discordArtworkURL, now: clock.now
         )
         do { try await discord.publish(presence); setDiscordStatus(.connected) } catch let error as DiscordError {
@@ -507,7 +686,43 @@ final class AppModel {
         notifications.reset("queue-stuck")
         return queue.correct(id: id, title: title, artist: artist, album: album)
     }
-    func clearListeningHistory() { store.clearActivity() }
+    func clearListeningHistory() {
+        store.clearActivity()
+        recentSessions.removeAll()
+        Task {
+            await tracker.forgetFinishedSessions()
+            await saveCheckpointIfNeeded(force: true)
+        }
+    }
+
+    /// How many plays a shorter retention period would delete right away.
+    func playsOlderThan(days: Int) -> Int { store.activityCount(olderThanDays: days) }
+
+    /// Looks for plays that only older copies of the database still hold.
+    /// Nothing is added until the person confirms with `addRecoveredPlays()`.
+    func findOlderPlays() async {
+        guard historyRecovery != .searching, let storeURL = store.storeURL else { return }
+        historyRecovery = .searching
+        let legacy = try? PersistenceRecovery.legacyStoreURL()
+        let found = await Task.detached(priority: .userInitiated) {
+            HistoryRecovery.plays(in: HistoryRecovery.candidateStores(storeURL: storeURL, legacyStoreURL: legacy))
+        }.value
+        do {
+            let missing = try store.missingPlays(from: found, retentionDays: preferences.historyRetentionDays, now: clock.now)
+            historyRecovery = missing.isEmpty ? .nothingFound : .found(missing)
+        } catch { historyRecovery = .failed(Redactor.redact(error.localizedDescription)) }
+    }
+
+    func addRecoveredPlays() {
+        guard case .found(let plays) = historyRecovery else { return }
+        do {
+            // History may have changed since the search, so filter again.
+            let missing = try store.missingPlays(from: plays, retentionDays: preferences.historyRetentionDays, now: clock.now)
+            try store.insertRecovered(missing)
+            historyRecovery = .recovered(missing.count)
+            store.log("history", "Recovered \(missing.count) older plays from local copies")
+        } catch { historyRecovery = .failed(Redactor.redact(error.localizedDescription)) }
+    }
     func applyHistoryRetention() { store.applyHistoryRetention(days: preferences.historyRetentionDays) }
 
     func openSettings(_ category: SettingsCategory) {
@@ -522,16 +737,22 @@ final class AppModel {
 
     func setDiscordEnabled(_ enabled: Bool) {
         preferences.discordEnabled = enabled
-        Task { enabled ? await updateDiscord() : await discord.clear() }
+        Task {
+            if enabled { await updateDiscord() } else { await discord.clear(); await discord.disconnect() }
+        }
         discordStatus = enabled ? .inactive : .disabled
+        if enabled { findMissingArtwork() }
     }
 
     func setLastFMEnabled(_ enabled: Bool) {
         preferences.lastFMEnabled = enabled
         lastFMStatus = enabled ? (lastFMUsername.isEmpty ? .authorizationExpired : .connected) : .disabled
+        if enabled { Task { await queue.process() } }
     }
 
     func refreshDiscord() {
+        guard preferences.discordEnabled else { return }
+        setDiscordStatus(.connecting)
         Task {
             await discord.disconnect(); await updateDiscord()
         }
@@ -551,6 +772,7 @@ final class AppModel {
     }
 
     func refreshPresenceOptions() {
+        findMissingArtwork()
         Task {
             await discord.clear(); await updateDiscord()
         }
@@ -580,10 +802,33 @@ final class AppModel {
     }
 
     func refreshScrobbleRules() {
-        guard let session = activeSession,
-            scrobbleExclusionReason(for: session.track) != nil
-        else { return }
-        pendingScrobbleSessionIDs.remove(session.id)
+        guard let session = latestSession, session.eligibility == .eligible else { return }
+        if let note = preferences.scrobbleExclusionRules.match(for: session.track) {
+            if pendingScrobbleSessionIDs.remove(session.id) != nil { heldScrobbles[session.id] = note }
+        } else if heldScrobbles[session.id]?.isExclusion == true, scrobbleHold(for: session.track) == nil {
+            // The rule that held this play is gone, so it may scrobble after all.
+            heldScrobbles[session.id] = nil
+            pendingScrobbleSessionIDs.insert(session.id)
+        }
+    }
+
+    func isExcluded(_ exclusion: ScrobbleExclusion) -> Bool {
+        preferences.scrobbleExclusions.contains { $0.normalizedKey == exclusion.normalizedKey }
+    }
+
+    func setExclusion(_ exclusion: ScrobbleExclusion, excluded: Bool) {
+        preferences.scrobbleExclusions.removeAll { $0.normalizedKey == exclusion.normalizedKey }
+        if excluded { preferences.scrobbleExclusions.append(exclusion) }
+        refreshScrobbleRules()
+    }
+
+    func setScrobbling(from platform: PlaybackPlatform, excluded: Bool) {
+        if excluded {
+            preferences.excludedScrobblePlatforms.insert(platform)
+        } else {
+            preferences.excludedScrobblePlatforms.remove(platform)
+        }
+        refreshScrobbleRules()
     }
 
     func setPlaybackProvider(_ provider: PlaybackProviderID, enabled: Bool) {
@@ -624,6 +869,7 @@ final class AppModel {
                 observedAt: clock.now,
                 confidence: .high
             )
+            latestSnapshot = snapshot
             musicStatus = .connecting
         }
         Task {
@@ -754,7 +1000,6 @@ final class AppModel {
         process.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$1\"", "aura-restart", Bundle.main.bundlePath]
         do {
             try process.run()
-            shutdown()
             NSApp.terminate(nil)
         } catch { persistenceRecoveryStatus = "Quit and reopen Aura to retry. \(error.localizedDescription)" }
     }
@@ -858,7 +1103,7 @@ final class AppModel {
             return CaptureStatusPresentation(
                 status: .queued,
                 headline: "Ready to scrobble",
-                explanation: "The listening threshold has been reached and submission is next.",
+                explanation: "The listening threshold has been reached. Aura will submit this play when the song ends or changes.",
                 progress: 1,
                 timestamp: session.startedAt
             )
@@ -882,39 +1127,17 @@ final class AppModel {
         }
     }
 
-    var recentCaptureActivity: [CaptureStatusPresentation] {
-        recentSessions.prefix(3).map { session in
-            switch session.outcome {
-            case .submitted:
-                CaptureStatusPresentation(status: .submitted, headline: session.track.title, explanation: "Submitted to Last.fm", timestamp: session.startedAt)
-            case .queued, .failed:
-                CaptureStatusPresentation(
-                    status: .queued, headline: session.track.title, explanation: "Saved locally for retry", timestamp: session.startedAt,
-                    recoveryAction: .retryQueue)
-            case .played:
-                CaptureStatusPresentation(
-                    status: .excluded, headline: session.track.title, explanation: "Played, but not sent to Last.fm", timestamp: session.startedAt)
-            case .skipped, .interrupted:
-                CaptureStatusPresentation(
-                    status: .excluded, headline: session.track.title, explanation: "Not enough listening time to scrobble", timestamp: session.startedAt)
-            case .active, .listened:
-                CaptureStatusPresentation(
-                    status: .progressing, headline: session.track.title, explanation: "Listening activity detected", timestamp: session.startedAt)
-            }
-        }
-    }
-
     func performCaptureRecovery(_ action: CaptureStatusPresentation.RecoveryAction) {
         switch action {
         case .grantPlaybackPermission:
             openAutomationSettings()
         case .reconnectLastFM, .openSettings:
-            openSettings(.integrations)
+            openSettings(.lastFM)
         case .retryQueue:
             navigate(to: .queue)
         case .recheckNow:
-            // The Mac observes playback continuously, so the equivalent of the
-            // iPhone's re-scan is refreshing the integrations it depends on.
+            // Playback is observed continuously, so this refreshes the
+            // integrations it depends on.
             refreshDiscord()
             Task { await refreshLastFMRemoteHistory(force: true) }
         case .disablePrivateMode:
@@ -929,53 +1152,64 @@ final class AppModel {
     var privateUntil: Date? { isPrivate ? preferences.privateUntil : nil }
 
     private func updateLastFMStatus(for error: Error) {
-        if case LastFMError.unauthenticated = error {
-            lastFMStatus = .authorizationExpired
-        } else if case LastFMError.api(let code, _) = error, code == 9 {
-            lastFMStatus = .authorizationExpired
-        } else if case LastFMError.transport = error {
-            lastFMStatus = .offline
-        } else {
-            lastFMStatus = .failed(error.localizedDescription)
-        }
+        let next: ServiceStatus =
+            switch error as? LastFMError {
+            case .some(let failure) where failure.needsReauthorization: .authorizationExpired
+            case .transport: .offline
+            // Last.fm asked for a pause. The connection itself is healthy.
+            case .retryLater: lastFMStatus
+            default: .failed(error.localizedDescription)
+            }
+        if lastFMStatus != next { lastFMStatus = next }
     }
 
     private func updateArtwork(for track: TrackMetadata?) async {
         guard let track else {
-            artworkTask?.cancel(); setArtworkData(nil); artworkLoadState = .idle; discordArtworkURL = nil
+            setArtworkData(nil); artworkLoadState = .idle; discordArtworkURL = nil
             return
         }
         let identity = track.identity
-        let result = await artwork.artworkResult(for: track)
+        let result = await artwork.artworkResult(for: track, allowsCatalogSearch: allowsExternalPublishing)
         let data = result?.data
-        guard snapshot.track?.identity == identity else { return }
+        guard !Task.isCancelled, snapshot.track?.identity == identity else { return }
         setArtworkData(data)
         artworkLoadState = result.map { .available($0.source) } ?? .loading
         if let data {
             store.backfillArtwork(for: identity.persistentID, artworkData: data)
         }
-        artworkTask = Task { [weak self] in
-            guard let self else { return }
-            let publicURL = await self.artwork.publicArtworkURL(for: track)
-            let downloadedData: Data?
-            if data == nil, let publicURL {
-                downloadedData = await self.artwork.downloadedArtwork(from: publicURL, for: identity)
-            } else {
-                downloadedData = nil
-            }
-            guard !Task.isCancelled, self.snapshot.track?.identity == identity else { return }
-            if let downloadedData {
-                self.setArtworkData(downloadedData)
-                self.artworkLoadState = .available(
-                    ArtworkService.directPublicArtworkURL(for: track) == publicURL ? .playerURL : .appleCatalog
-                )
-                self.store.backfillArtwork(for: identity.persistentID, artworkData: downloadedData)
-            } else if data == nil {
-                self.artworkLoadState = .unavailable
-            }
-            self.discordArtworkURL = publicURL
-            await self.updateDiscord()
+        if data == nil {
+            artworkLoadState = .available(.generatedPlaceholder)
         }
+        // Searching the catalog sends the title and artist to Apple. Only do it
+        // when the cover is about to be shown on Discord.
+        guard needsPublicArtwork else { return }
+        let publicURL = await artwork.publicArtworkURL(for: track)
+        guard !Task.isCancelled, snapshot.track?.identity == identity else { return }
+        discordArtworkURL = publicURL
+        await updateDiscord()
+    }
+
+    private var needsPublicArtwork: Bool {
+        preferences.discordEnabled && allowsExternalPublishing && preferences.discordLargeImage == .artwork
+    }
+
+    /// Fills in a cover that was skipped while sharing was off.
+    private func findMissingArtwork() {
+        guard snapshot.track != nil, !demoModeEnabled,
+            artworkData == nil || (needsPublicArtwork && discordArtworkURL == nil)
+        else { return }
+        reloadArtwork()
+    }
+
+    private func reloadArtwork() {
+        artworkTask?.cancel()
+        let track = snapshot.track
+        artworkTask = Task { [weak self] in await self?.updateArtwork(for: track) }
+    }
+
+    /// The full-size cover of a recent play, if Aura still has it on this Mac.
+    func savedCover(for persistentID: String) async -> NSImage? {
+        await artwork.cachedArtwork(for: TrackIdentity(persistentID: persistentID)).flatMap(NSImage.init(data:))
     }
 
     private func setArtworkData(_ data: Data?) {
@@ -1031,6 +1265,14 @@ final class AppModel {
 
     var allowsExternalPublishing: Bool { !isPrivate && !demoModeEnabled }
 
+    /// Why nothing may go to Last.fm for this track right now.
+    private func scrobbleHold(for track: TrackMetadata) -> ScrobbleNote? {
+        if demoModeEnabled { return .demo }
+        if isPrivate { return .privateMode }
+        if !preferences.lastFMEnabled { return .scrobblingOff }
+        return preferences.scrobbleExclusionRules.match(for: track)
+    }
+
     private func scrobbleExclusionReason(for track: TrackMetadata) -> String? {
         preferences.scrobbleExclusionRules.reason(for: track)
     }
@@ -1043,11 +1285,13 @@ final class AppModel {
 
     private func applyProviderHealth(_ values: [PlaybackProviderID: ProviderHealth]) {
         for id in PlaybackProviderID.allCases {
+            // One missed answer is not worth a status change.
+            if values[id] == .notResponding { continue }
             let status: ServiceStatus =
                 switch values[id] ?? .inactive {
                 case .disabled: .disabled
                 case .available: .connected
-                case .inactive: .inactive
+                case .inactive, .notResponding: .inactive
                 case .permissionRequired: .awaitingPermission
                 case .unavailable(let message): .failed(Redactor.redact(message))
                 }
@@ -1119,6 +1363,13 @@ final class AppModel {
     }
 }
 
+enum HistoryRecoveryState: Equatable {
+    case idle, searching, nothingFound
+    case found([HistoryRecovery.RecoveredPlay])
+    case recovered(Int)
+    case failed(String)
+}
+
 struct CredentialDraft { var discordApplicationID = ""; var lastFMAPIKey = ""; var lastFMSecret = "" }
 
 enum DashboardSection: String, CaseIterable, Identifiable {
@@ -1140,6 +1391,16 @@ enum DashboardSection: String, CaseIterable, Identifiable {
         case .queue: "tray.full";
         case .diagnostics: "stethoscope";
         case .settings: "gear"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .nowPlaying: "The current song and where it is shared"
+        case .history: "Your listens, trends and recent scrobbles"
+        case .queue: "Plays waiting to reach Last.fm"
+        case .diagnostics: "Connections, checks and support reports"
+        case .settings: "Preferences for Aura"
         }
     }
 
@@ -1226,6 +1487,8 @@ final class Preferences {
             cloudStore?.set(darkThemeID, forKey: Self.darkThemeKey)
         }
     }
+    /// Pages take their colors from the album cover instead of the theme.
+    var matchesCoverColors: Bool { didSet { defaults.set(matchesCoverColors, forKey: "matchesCoverColors") } }
     var menuBarExpanded: Bool { didSet { defaults.set(menuBarExpanded, forKey: "menuBarExpanded") } }
     var hiddenDashboardSections: Set<DashboardSection> {
         didSet {
@@ -1245,6 +1508,9 @@ final class Preferences {
     }
     var excludedScrobbleTitleTerms: String {
         didSet { defaults.set(excludedScrobbleTitleTerms, forKey: "excludedScrobbleTitleTerms") }
+    }
+    var scrobbleExclusions: [ScrobbleExclusion] {
+        didSet { defaults.set(try? JSONEncoder().encode(scrobbleExclusions), forKey: "scrobbleExclusions") }
     }
     var excludedScrobblePlatforms: Set<PlaybackPlatform> {
         didSet {
@@ -1273,6 +1539,7 @@ final class Preferences {
                 ?? defaults.string(forKey: Self.darkThemeKey)
                 ?? legacyThemeID
         )
+        matchesCoverColors = defaults.object(forKey: "matchesCoverColors") as? Bool ?? true
         menuBarExpanded = defaults.object(forKey: "menuBarExpanded") as? Bool ?? true
         hiddenDashboardSections = Set(
             defaults.stringArray(forKey: "hiddenDashboardSections")?
@@ -1299,7 +1566,7 @@ final class Preferences {
         discordActivityName = defaults.string(forKey: "discordActivityName") ?? "Aura"
         discordTimerStyle =
             DiscordTimerStyle(rawValue: defaults.string(forKey: "discordTimerStyle") ?? "")
-            ?? ((defaults.object(forKey: "showTimer") as? Bool ?? true) ? .remaining : .hidden)
+            ?? ((defaults.object(forKey: "showTimer") as? Bool ?? true) ? .progress : .hidden)
         discordLargeImageText = defaults.string(forKey: "discordLargeImageText") ?? "{album}"
         discordSmallImageText = defaults.string(forKey: "discordSmallImageText") ?? "Playing on {platform}"
         discordSharePaused = defaults.object(forKey: "discordSharePaused") as? Bool ?? false
@@ -1323,6 +1590,9 @@ final class Preferences {
         excludedScrobbleArtists = defaults.string(forKey: "excludedScrobbleArtists") ?? ""
         excludedScrobbleAlbums = defaults.string(forKey: "excludedScrobbleAlbums") ?? ""
         excludedScrobbleTitleTerms = defaults.string(forKey: "excludedScrobbleTitleTerms") ?? ""
+        scrobbleExclusions =
+            defaults.data(forKey: "scrobbleExclusions")
+            .flatMap { try? JSONDecoder().decode([ScrobbleExclusion].self, from: $0) } ?? []
         excludedScrobblePlatforms = Set(
             defaults.stringArray(forKey: "excludedScrobblePlatforms")?.compactMap(PlaybackPlatform.init(rawValue:)) ?? []
         )
@@ -1427,7 +1697,8 @@ enum DiscordTemplate {
     }
 
     private static func durationLabel(_ interval: TimeInterval) -> String {
-        let seconds = max(0, Int(interval.rounded()))
+        guard interval.isFinite, interval < Double(Int.max) else { return "—" }
+        let seconds = Int(max(0, interval))
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }

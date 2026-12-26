@@ -29,6 +29,9 @@ actor PlaybackMonitor: PlaybackProviding {
         uniqueKeysWithValues: PlaybackProviderID.allCases.map { ($0, ProviderHealth.inactive) }
     )
     private var lastFullHealthRefresh = Date.distantPast
+    private var currentSleep: Task<Void, Never>?
+    private var pollRequested = false
+    private let playerEvents: PlayerEventObserver?
     private let performanceLog = OSLog(subsystem: "fm.aura.Aura", category: "PlaybackPolling")
 
     init(
@@ -37,31 +40,43 @@ actor PlaybackMonitor: PlaybackProviding {
         providers: [PlaybackProviderID: any PlaybackProvider]? = nil
     ) {
         self.clock = clock
+        // Injected providers are test doubles; only live players post events.
+        playerEvents = providers == nil ? PlayerEventObserver() : nil
         self.providers =
             providers ?? [
-                .appleMusic: AppleMusicPlaybackProvider(),
-                .spotify: SpotifyPlaybackProvider(),
+                .appleMusic: ScriptedPlaybackProvider.appleMusic(),
+                .spotify: ScriptedPlaybackProvider.spotify(),
                 .youtubeMusic: YTMDesktopPlaybackProvider(credentials: credentials, clock: clock),
-                .tidal: TidalPlaybackProvider(),
+                .tidal: TidalPlaybackProvider(clock: clock),
             ]
     }
 
     func snapshots() -> AsyncStream<PlaybackMonitorUpdate> {
-        AsyncStream { continuation in
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             self.continuation = continuation
             monitoringTask?.cancel()
             monitoringTask = Task { await poll() }
+            playerEvents?.start { [weak self] in Task { await self?.requestPoll() } }
         }
     }
 
     func stop() {
         monitoringTask?.cancel()
+        currentSleep?.cancel()
+        playerEvents?.stop()
         continuation?.finish()
+    }
+
+    /// Reads the players right away instead of waiting for the next poll.
+    func requestPoll() {
+        pollRequested = true
+        currentSleep?.cancel()
     }
 
     func setEnabledProviders(_ providers: Set<PlaybackProviderID>) {
         enabledProviders = providers
         for id in PlaybackProviderID.allCases where !providers.contains(id) { latestHealth[id] = .disabled }
+        requestPoll()
     }
 
     func setProviderPriority(_ priority: [PlaybackProviderID]) {
@@ -84,14 +99,35 @@ actor PlaybackMonitor: PlaybackProviding {
         while !Task.isCancelled {
             let update = await readPlayback()
             continuation?.yield(update)
-            // Music does not expose a reliable public callback for every playback change.
-            // Keep the fallback poll quick enough that track transitions feel immediate.
-            let interval =
-                update.playback.state == .playing
-                ? IntegrationPolicy.playingPollInterval
-                : IntegrationPolicy.idlePollInterval
-            try? await clock.sleep(until: clock.now.addingTimeInterval(interval))
+            let followsRequest = pollRequested
+            pollRequested = false
+            await pause(for: Self.pollInterval(after: update.playback, followsPlayerEvent: followsRequest))
         }
+    }
+
+    /// Music and Spotify announce track and play state changes, which wake the
+    /// loop early. Polling only has to catch seeks and players that announce
+    /// nothing, so it can be slower without transitions feeling late.
+    nonisolated static func pollInterval(after playback: PlaybackSnapshot, followsPlayerEvent: Bool = false) -> TimeInterval {
+        // The announcement can arrive just before the player updates its state.
+        if followsPlayerEvent { return IntegrationPolicy.playerEventFollowUpInterval }
+        guard playback.state == .playing, let track = playback.track else { return IntegrationPolicy.idlePollInterval }
+        guard track.supportsFiniteProgress else { return IntegrationPolicy.playingPollInterval }
+        let remaining = track.duration - playback.position
+        guard remaining > 0 else { return 1 }
+        return min(IntegrationPolicy.playingPollInterval, max(0.5, remaining + 0.3))
+    }
+
+    private func pause(for interval: TimeInterval) async {
+        guard !pollRequested else { return }
+        let sleep = Task { [clock] in _ = try? await clock.sleep(until: clock.now.addingTimeInterval(interval)) }
+        currentSleep = sleep
+        await withTaskCancellationHandler {
+            await sleep.value
+        } onCancel: {
+            sleep.cancel()
+        }
+        currentSleep = nil
     }
 
     private func readPlayback() async -> PlaybackMonitorUpdate {
@@ -145,58 +181,47 @@ actor PlaybackMonitor: PlaybackProviding {
         )
     }
 
-    nonisolated static func readMusic() -> PlaybackSnapshot {
-        let now = Date()
-        guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty == false else {
-            return PlaybackSnapshot(track: nil, state: .stopped, position: 0, observedAt: now, confidence: .high)
-        }
-        let source = """
-            tell application "Music"
-              set s to player state as text
-              if s is "stopped" then return "stopped"
-              set t to current track
-              set sep to ASCII character 30
-              set trackName to ""
-              set trackArtist to ""
-              set trackAlbum to ""
-              set trackDuration to "0"
-              set trackPosition to "0"
-              set trackID to ""
-              set trackClass to ""
-              set trackAddress to ""
-              try
-                set trackName to name of t as text
-              end try
-              try
-                set trackArtist to artist of t as text
-              end try
-              try
-                set trackAlbum to album of t as text
-              end try
-              try
-                set trackDuration to duration of t as text
-              end try
-              try
-                set trackPosition to player position as text
-              end try
-              try
-                set trackID to persistent ID of t as text
-              end try
-              try
-                set trackClass to class of t as text
-              end try
-              try
-                if class of t is URL track then set trackAddress to address of t as text
-              end try
-              return s & sep & trackName & sep & trackArtist & sep & trackAlbum & sep & trackDuration & sep & trackPosition & sep & trackID & sep & trackClass & sep & trackAddress
-            end tell
-            """
-        var error: NSDictionary?
-        guard let value = NSAppleScript(source: source)?.executeAndReturnError(&error).stringValue else {
-            return PlaybackSnapshot(track: nil, state: .stopped, position: 0, observedAt: now, confidence: .low)
-        }
-        return parseMusic(value, observedAt: now)
-    }
+    nonisolated static let musicScript = """
+        tell application "Music"
+          set s to player state as text
+          if s is "stopped" then return "stopped"
+          set t to current track
+          set sep to ASCII character 30
+          set trackName to ""
+          set trackArtist to ""
+          set trackAlbum to ""
+          set trackDuration to "0"
+          set trackPosition to "0"
+          set trackID to ""
+          set trackClass to ""
+          set trackAddress to ""
+          try
+            set trackName to name of t as text
+          end try
+          try
+            set trackArtist to artist of t as text
+          end try
+          try
+            set trackAlbum to album of t as text
+          end try
+          try
+            set trackDuration to duration of t as text
+          end try
+          try
+            set trackPosition to player position as text
+          end try
+          try
+            set trackID to persistent ID of t as text
+          end try
+          try
+            set trackClass to class of t as text
+          end try
+          try
+            if class of t is URL track then set trackAddress to address of t as text
+          end try
+          return s & sep & trackName & sep & trackArtist & sep & trackAlbum & sep & trackDuration & sep & trackPosition & sep & trackID & sep & trackClass & sep & trackAddress
+        end tell
+        """
 
     nonisolated static func parseMusic(_ value: String, observedAt: Date = .now) -> PlaybackSnapshot {
         if value == "stopped" { return PlaybackSnapshot(track: nil, state: .stopped, position: 0, observedAt: observedAt, confidence: .high) }
@@ -204,8 +229,8 @@ actor PlaybackMonitor: PlaybackProviding {
         guard fields.count >= 8 else {
             return PlaybackSnapshot(track: nil, state: .stopped, position: 0, observedAt: observedAt, confidence: .low)
         }
-        let duration = Double(fields[4]) ?? 0
-        let position = Double(fields[5]) ?? 0
+        let duration = scriptNumber(fields[4]) ?? 0
+        let position = scriptNumber(fields[5]) ?? 0
         let state: PlaybackState = fields[0] == "playing" ? .playing : .paused
         let kind = fields[7].lowercased()
         let isRadio = kind.contains("url")
@@ -242,39 +267,37 @@ actor PlaybackMonitor: PlaybackProviding {
             confidence: hasUsableMetadata ? .high : .low)
     }
 
-    nonisolated static func readSpotify() -> PlaybackSnapshot? {
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").isEmpty else { return nil }
-        let now = Date()
-        let source = """
-            tell application "Spotify"
-              set s to player state as text
-              if s is "stopped" then return "stopped"
-              set t to current track
-              set sep to ASCII character 30
-              set artworkAddress to ""
-              try
-                set artworkAddress to artwork url of t as text
-              end try
-              return s & sep & (name of t as text) & sep & (artist of t as text) & sep & (album of t as text) & sep & (duration of t as text) & sep & (player position as text) & sep & (id of t as text) & sep & (spotify url of t as text) & sep & artworkAddress
-            end tell
-            """
-        var error: NSDictionary?
-        guard let value = NSAppleScript(source: source)?.executeAndReturnError(&error).stringValue else {
-            return PlaybackSnapshot(track: nil, state: .stopped, position: 0, observedAt: now, confidence: .low)
-        }
-        return parseSpotify(value, observedAt: now)
+    /// AppleScript writes decimals with the system's separator, so half the world
+    /// sees "215,3" here.
+    nonisolated static func scriptNumber(_ text: String) -> Double? {
+        Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
     }
+
+    nonisolated static let spotifyScript = """
+        tell application "Spotify"
+          set s to player state as text
+          if s is "stopped" then return "stopped"
+          set t to current track
+          set sep to ASCII character 30
+          set artworkAddress to ""
+          try
+            set artworkAddress to artwork url of t as text
+          end try
+          return s & sep & (name of t as text) & sep & (artist of t as text) & sep & (album of t as text) & sep & (duration of t as text) & sep & (player position as text) & sep & (id of t as text) & sep & (spotify url of t as text) & sep & artworkAddress
+        end tell
+        """
 
     nonisolated static func parseSpotify(_ value: String, observedAt: Date = .now) -> PlaybackSnapshot? {
         if value == "stopped" { return nil }
         let fields = value.components(separatedBy: CharacterSet(charactersIn: String(UnicodeScalar(30)!)))
-        guard fields.count >= 8, let durationMilliseconds = Double(fields[4]), let position = Double(fields[5]) else { return nil }
+        guard fields.count >= 8, let durationMilliseconds = scriptNumber(fields[4]), let position = scriptNumber(fields[5]) else { return nil }
         let link = URL(string: fields[7])
         let artworkURL = fields.count > 8 ? URL(string: fields[8]) : nil
         let track = TrackMetadata(
             identity: .init(persistentID: "spotify:\(fields[6])"), title: fields[1], artist: fields[2],
             album: fields[3].isEmpty ? nil : fields[3], duration: durationMilliseconds / 1_000,
-            source: .appleMusicCatalog, appleMusicURL: link,
+            // Spotify reports advertisements as tracks. They are not listens.
+            source: fields[6].hasPrefix("spotify:ad") ? .unsupportedStream : .appleMusicCatalog, appleMusicURL: link,
             artworkReference: artworkURL.map(ArtworkReference.remote), platform: .spotify
         )
         return PlaybackSnapshot(
@@ -282,4 +305,29 @@ actor PlaybackMonitor: PlaybackProviding {
             position: position, observedAt: observedAt, confidence: .high
         )
     }
+}
+
+/// Listens for the play state announcements Music and Spotify broadcast.
+final class PlayerEventObserver: @unchecked Sendable {
+    private static let names = ["com.apple.Music.playerInfo", "com.spotify.client.PlaybackStateChanged"]
+    private let lock = NSLock()
+    private var tokens: [NSObjectProtocol] = []
+
+    func start(_ handler: @escaping @Sendable () -> Void) {
+        stop()
+        let added = Self.names.map { name in
+            DistributedNotificationCenter.default().addObserver(forName: .init(name), object: nil, queue: nil) { _ in handler() }
+        }
+        lock.withLock { tokens = added }
+    }
+
+    func stop() {
+        let removed = lock.withLock {
+            defer { tokens = [] }
+            return tokens
+        }
+        removed.forEach(DistributedNotificationCenter.default().removeObserver)
+    }
+
+    deinit { stop() }
 }

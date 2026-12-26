@@ -1,31 +1,74 @@
 import AppKit
-import Darwin
 import Foundation
 
-struct AppleMusicPlaybackProvider: PlaybackProvider {
-    let id = PlaybackProviderID.appleMusic
-    func snapshot() async -> ProviderSnapshot {
-        let playback = PlaybackMonitor.readMusic()
-        let health: ProviderHealth =
-            playback.confidence == .low
-            ? .permissionRequired
-            : (playback.track == nil ? .inactive : .available)
-        return ProviderSnapshot(
-            provider: id, playback: playback.track == nil ? nil : playback,
-            health: health, observedAt: playback.observedAt
-        )
-    }
-}
+/// Reads a scriptable player and turns script failures into the right status.
+actor ScriptedPlaybackProvider: PlaybackProvider {
+    typealias Runner = @Sendable (String) async -> AppleScriptRunner.Output
 
-struct SpotifyPlaybackProvider: PlaybackProvider {
-    let id = PlaybackProviderID.spotify
+    nonisolated let id: PlaybackProviderID
+    private let source: String
+    private let isPlayerRunning: @Sendable () -> Bool
+    private let run: Runner
+    private let parse: @Sendable (String, Date) -> PlaybackSnapshot?
+    private var consecutiveFailures = 0
+    /// One slow answer is normal while a player launches or syncs its library.
+    static let toleratedFailures = 4
+
+    init(
+        id: PlaybackProviderID, source: String,
+        isPlayerRunning: @escaping @Sendable () -> Bool,
+        run: @escaping Runner = { await AppleScriptRunner.shared.run($0, keepsCompiled: true) },
+        parse: @escaping @Sendable (String, Date) -> PlaybackSnapshot?
+    ) {
+        self.id = id
+        self.source = source
+        self.isPlayerRunning = isPlayerRunning
+        self.run = run
+        self.parse = parse
+    }
+
+    static func appleMusic() -> ScriptedPlaybackProvider {
+        .init(
+            id: .appleMusic, source: PlaybackMonitor.musicScript,
+            isPlayerRunning: { !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty },
+            parse: { PlaybackMonitor.parseMusic($0, observedAt: $1) })
+    }
+
+    static func spotify() -> ScriptedPlaybackProvider {
+        .init(
+            id: .spotify, source: PlaybackMonitor.spotifyScript,
+            isPlayerRunning: { !NSRunningApplication.runningApplications(withBundleIdentifier: "com.spotify.client").isEmpty },
+            parse: { PlaybackMonitor.parseSpotify($0, observedAt: $1) })
+    }
+
     func snapshot() async -> ProviderSnapshot {
-        let playback = PlaybackMonitor.readSpotify()
-        return ProviderSnapshot(
-            provider: id, playback: playback,
-            health: playback == nil ? .inactive : .available,
-            observedAt: playback?.observedAt ?? .now
-        )
+        guard isPlayerRunning() else {
+            consecutiveFailures = 0
+            return result(nil, .inactive)
+        }
+        let output = await run(source)
+        if let errorNumber = output.errorNumber {
+            switch PlayerScriptFailure(errorNumber: errorNumber) {
+            case .permission: return result(nil, .permissionRequired)
+            case .nothingPlaying: return result(nil, .inactive)
+            case .temporary:
+                consecutiveFailures += 1
+                return result(
+                    nil,
+                    consecutiveFailures <= Self.toleratedFailures
+                        ? .notResponding : .unavailable("\(id.displayName) is not responding. Try reopening it."))
+            }
+        }
+        consecutiveFailures = 0
+        // The position was read as the script finished, not when it was requested.
+        guard let playback = output.string.flatMap({ parse($0, Date()) }), playback.track != nil else {
+            return result(nil, .inactive)
+        }
+        return result(playback, .available)
+    }
+
+    private func result(_ playback: PlaybackSnapshot?, _ health: ProviderHealth) -> ProviderSnapshot {
+        ProviderSnapshot(provider: id, playback: playback, health: health, observedAt: playback?.observedAt ?? Date())
     }
 }
 
@@ -35,6 +78,7 @@ actor YTMDesktopPlaybackProvider: PlaybackProvider {
     private let client: YTMDesktopClient
     private let clock: any AppClock
     private var lastSnapshot: PlaybackSnapshot?
+    private var lastHealth: ProviderHealth = .inactive
     private var lastPoll = Date.distantPast
 
     init(credentials: CredentialStore, client: YTMDesktopClient = YTMDesktopClient(), clock: any AppClock = SystemAppClock()) {
@@ -44,22 +88,28 @@ actor YTMDesktopPlaybackProvider: PlaybackProvider {
     func snapshot() async -> ProviderSnapshot {
         guard let token = await credentials.value(for: .ytmDesktopToken) else {
             lastSnapshot = nil
+            lastHealth = .inactive
             return ProviderSnapshot(provider: id, playback: nil, health: .inactive, observedAt: clock.now)
         }
         if clock.now.timeIntervalSince(lastPoll) < IntegrationPolicy.youtubePollInterval {
-            return ProviderSnapshot(provider: id, playback: extrapolated(lastSnapshot), health: .available, observedAt: clock.now)
+            return ProviderSnapshot(provider: id, playback: extrapolated(lastSnapshot), health: lastHealth, observedAt: clock.now)
         }
         lastPoll = clock.now
         do {
             lastSnapshot = try await client.snapshot(token: token)
+            lastHealth = lastSnapshot == nil ? .inactive : .available
             return ProviderSnapshot(
                 provider: id, playback: extrapolated(lastSnapshot),
-                health: lastSnapshot == nil ? .inactive : .available, observedAt: clock.now
+                health: lastHealth, observedAt: clock.now
             )
         } catch {
+            // A disconnected companion cannot confirm that the old track is
+            // still playing. Keeping it would create phantom listening time.
+            lastSnapshot = nil
+            lastHealth = .unavailable(error.localizedDescription)
             return ProviderSnapshot(
-                provider: id, playback: extrapolated(lastSnapshot),
-                health: .unavailable(error.localizedDescription), observedAt: clock.now
+                provider: id, playback: nil,
+                health: lastHealth, observedAt: clock.now
             )
         }
     }
@@ -74,15 +124,105 @@ actor YTMDesktopPlaybackProvider: PlaybackProvider {
     }
 }
 
-struct TidalPlaybackProvider: PlaybackProvider {
+/// TIDAL has no scripting support, so Aura reads what it tells macOS Now Playing.
+actor TidalPlaybackProvider: PlaybackProvider {
+    typealias Reader = @Sendable () async -> SystemNowPlaying.Reading
+
     let id = PlaybackProviderID.tidal
+    private let isPlayerRunning: @Sendable () -> Bool
+    private let read: Reader
+    private let clock: any AppClock
+    private var last: PlaybackSnapshot?
+    private var lastReadAt = Date.distantPast
+    private var consecutiveFailures = 0
+
+    init(
+        isPlayerRunning: @escaping @Sendable () -> Bool = {
+            NSWorkspace.shared.runningApplications.contains { TidalPlaybackProvider.isTidal($0.bundleIdentifier) }
+        },
+        read: @escaping Reader = { await SystemNowPlaying.read() },
+        clock: any AppClock = SystemAppClock()
+    ) {
+        self.isPlayerRunning = isPlayerRunning
+        self.read = read
+        self.clock = clock
+    }
+
+    static func isTidal(_ bundleIdentifier: String?) -> Bool {
+        bundleIdentifier?.localizedCaseInsensitiveContains("tidal") == true
+    }
+
     func snapshot() async -> ProviderSnapshot {
-        let playback = await TidalNowPlayingProvider.snapshot()
-        return ProviderSnapshot(
-            provider: id, playback: playback,
-            health: playback == nil ? .inactive : .available,
-            observedAt: playback?.observedAt ?? .now
+        guard isPlayerRunning() else {
+            last = nil
+            consecutiveFailures = 0
+            return result(nil, .inactive)
+        }
+        if let recent = advanced(last), clock.now.timeIntervalSince(lastReadAt) < IntegrationPolicy.tidalReadInterval {
+            return result(recent, .available)
+        }
+        let reading = await read()
+        lastReadAt = clock.now
+        switch reading {
+        case .playing(let info) where Self.isTidal(info.bundleIdentifier):
+            consecutiveFailures = 0
+            last = Self.playback(from: info, now: clock.now)
+            return result(last, last == nil ? .inactive : .available)
+        case .playing, .nothing:
+            // Another app has taken over Now Playing, or TIDAL has nothing loaded.
+            consecutiveFailures = 0
+            last = nil
+            return result(nil, .inactive)
+        case .failed:
+            // One missed answer must not end the song that is playing.
+            consecutiveFailures += 1
+            last = nil
+            return result(
+                nil,
+                consecutiveFailures <= ScriptedPlaybackProvider.toleratedFailures
+                    ? .notResponding : .unavailable("macOS isn’t sharing what TIDAL is playing."))
+        }
+    }
+
+    /// The last reading moved on to now, or `nil` once the song should have ended
+    /// and only a new reading can say what follows.
+    private func advanced(_ snapshot: PlaybackSnapshot?) -> PlaybackSnapshot? {
+        guard let snapshot, let track = snapshot.track, snapshot.state == .playing else { return nil }
+        let position = snapshot.position + clock.now.timeIntervalSince(snapshot.observedAt)
+        guard track.duration <= 0 || position < track.duration else { return nil }
+        return PlaybackSnapshot(
+            track: track, state: .playing, position: position, observedAt: clock.now, confidence: snapshot.confidence)
+    }
+
+    private func result(_ playback: PlaybackSnapshot?, _ health: ProviderHealth) -> ProviderSnapshot {
+        ProviderSnapshot(provider: id, playback: playback, health: health, observedAt: playback?.observedAt ?? clock.now)
+    }
+
+    /// A playing song has moved on since macOS last heard its position.
+    static func position(elapsed: TimeInterval, reportedAt: Date?, rate: Double, duration: TimeInterval, now: Date) -> TimeInterval {
+        guard rate > 0, let reportedAt else { return elapsed }
+        let moved = elapsed + max(0, now.timeIntervalSince(reportedAt)) * rate
+        return duration > 0 ? min(moved, duration) : moved
+    }
+
+    static func playback(from info: SystemNowPlaying, now: Date) -> PlaybackSnapshot? {
+        guard let title = info.title, !title.isEmpty else { return nil }
+        let artist = info.artist ?? ""
+        let duration = info.duration ?? 0
+        let rate = info.rate ?? 0
+        let search = "\(artist) \(title)".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let track = TrackMetadata(
+            // The length and album can arrive a moment after the title. Leaving them
+            // out keeps one song from being counted as two.
+            identity: .init(persistentID: "tidal:\(artist)|\(title)"), title: title, artist: artist,
+            album: info.album, duration: duration, source: .appleMusicCatalog,
+            appleMusicURL: URL(string: "https://listen.tidal.com/search?q=\(search)"),
+            artworkReference: nil, platform: .tidal
         )
+        return PlaybackSnapshot(
+            track: track, state: rate > 0 ? .playing : .paused,
+            position: position(elapsed: info.elapsed ?? 0, reportedAt: info.reportedAt, rate: rate, duration: duration, now: now),
+            observedAt: now, confidence: .high)
     }
 }
 
@@ -183,55 +323,5 @@ actor YTMDesktopClient {
             }
             return object
         } catch let error as YTMDesktopError { throw error } catch { throw YTMDesktopError.unavailable }
-    }
-}
-
-/// TIDAL does not expose an AppleScript dictionary. macOS's system Now Playing
-/// service is the only local metadata surface its desktop app participates in.
-/// This adapter dynamically loads that service so Aura still launches if
-/// Apple changes or removes the private symbols in a future macOS release.
-enum TidalNowPlayingProvider {
-    private struct UnsafeInfo: @unchecked Sendable { let value: [String: Any]? }
-    private typealias InfoCallback = @convention(block) (CFDictionary?) -> Void
-    private typealias InfoFunction = @convention(c) (DispatchQueue, @escaping InfoCallback) -> Void
-    private typealias PIDCallback = @convention(block) (Int32) -> Void
-    private typealias PIDFunction = @convention(c) (DispatchQueue, @escaping PIDCallback) -> Void
-
-    static func snapshot() async -> PlaybackSnapshot? {
-        guard let handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY) else { return nil }
-        defer { dlclose(handle) }
-        guard let infoSymbol = dlsym(handle, "MRMediaRemoteGetNowPlayingInfo"),
-            let pidSymbol = dlsym(handle, "MRMediaRemoteGetNowPlayingApplicationPID")
-        else { return nil }
-        let infoFunction = unsafeBitCast(infoSymbol, to: InfoFunction.self)
-        let pidFunction = unsafeBitCast(pidSymbol, to: PIDFunction.self)
-        let pid: Int32 = await withCheckedContinuation { continuation in
-            pidFunction(.main) { continuation.resume(returning: $0) }
-        }
-        guard let app = NSRunningApplication(processIdentifier: pid),
-            app.bundleIdentifier?.localizedCaseInsensitiveContains("tidal") == true
-        else { return nil }
-        let boxedInfo: UnsafeInfo = await withCheckedContinuation { continuation in
-            infoFunction(.main) { continuation.resume(returning: UnsafeInfo(value: $0 as? [String: Any])) }
-        }
-        let info = boxedInfo.value
-        guard let info,
-            let title = info["kMRMediaRemoteNowPlayingInfoTitle"] as? String,
-            let artist = info["kMRMediaRemoteNowPlayingInfoArtist"] as? String,
-            let duration = (info["kMRMediaRemoteNowPlayingInfoDuration"] as? NSNumber)?.doubleValue
-        else { return nil }
-        let position = (info["kMRMediaRemoteNowPlayingInfoElapsedTime"] as? NSNumber)?.doubleValue ?? 0
-        let rate = (info["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? NSNumber)?.doubleValue ?? 0
-        let identifier = info["kMRMediaRemoteNowPlayingInfoUniqueIdentifier"] as? String ?? "\(artist)|\(title)|\(duration)"
-        let artworkReference = (info["kMRMediaRemoteNowPlayingInfoArtworkData"] as? Data).map(ArtworkReference.embedded)
-        let track = TrackMetadata(
-            identity: .init(persistentID: "tidal:\(identifier)"), title: title, artist: artist,
-            album: info["kMRMediaRemoteNowPlayingInfoAlbum"] as? String, duration: duration,
-            source: .appleMusicCatalog,
-            appleMusicURL: URL(
-                string: "https://listen.tidal.com/search?q=\("\(artist) \(title)".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")"),
-            artworkReference: artworkReference, platform: .tidal
-        )
-        return PlaybackSnapshot(track: track, state: rate > 0 ? .playing : .paused, position: position, observedAt: .now, confidence: .high)
     }
 }

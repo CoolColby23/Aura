@@ -85,15 +85,24 @@ enum AuraSchemaV1: VersionedSchema {
 
         init(session: PlaybackSession, artworkData: Data? = nil) {
             id = session.id; title = session.track.title; artist = session.track.artist
-            album = session.track.album; startedAt = session.startedAt; outcomeRaw = session.outcome.rawValue
+            album = session.track.album; startedAt = session.startedAt
+            outcomeRaw = StoredOutcome(session.outcome, note: session.scrobbleNote).raw
             persistentID = session.track.identity.persistentID
             duration = session.track.duration; trackDuration = session.track.duration
             listenedTime = session.accumulatedPlayTime; finalizedAt = .now
             platformRaw = session.track.platform.rawValue; self.artworkData = artworkData
         }
 
+        init(recovered play: HistoryRecovery.RecoveredPlay) {
+            id = play.id; title = play.title; artist = play.artist; album = play.album
+            startedAt = play.startedAt; outcomeRaw = play.outcomeRaw; persistentID = play.persistentID
+            duration = play.duration; trackDuration = play.trackDuration
+            listenedTime = play.listenedTime; finalizedAt = play.finalizedAt; platformRaw = play.platformRaw
+        }
+
+        /// The outcome names used by the frozen CSV format.
         var outcomeLabel: String {
-            switch SessionOutcome(rawValue: outcomeRaw) {
+            switch StoredOutcome(raw: outcomeRaw).outcome {
             case .played, .queued, .submitted: "Played"
             case .listened: "Listened"
             case .skipped: "Skipped"
@@ -206,6 +215,7 @@ final class PersistenceStore {
 
     let container: ModelContainer
     let isInMemory: Bool
+    let storeURL: URL?
     private let queueLimits: QueueLimits
     var context: ModelContext { container.mainContext }
     private(set) var lastError: PersistenceError?
@@ -237,24 +247,92 @@ final class PersistenceStore {
             migrationPlan: AuraMigrationPlan.self,
             configurations: configuration
         )
+        self.storeURL = resolvedStoreURL
         if let resolvedStoreURL { try PersistenceRecovery.markMigrationSuccessful(storeURL: resolvedStoreURL) }
     }
 
     func record(_ session: PlaybackSession, artworkData: Data? = nil) {
-        context.insert(ActivityRecord(session: session, artworkData: artworkData))
-        trim(ActivityRecord.self, limit: IntegrationPolicy.activityRecordLimit, oldestFirst: [SortDescriptor(\.startedAt)])
+        // A play already on file (for example after recovering an interrupted
+        // session) is replaced rather than recorded twice; `id` is unique.
+        let row = ActivityRecord(session: session, artworkData: artworkData.flatMap(HistoryArtwork.thumbnail))
+        // What already happened with Last.fm outlives a play that was resumed.
+        if session.outcome == .played, let earlier = activity(id: session.id)?.storedOutcome,
+            [.queued, .submitted, .failed].contains(earlier.outcome)
+        {
+            row.outcomeRaw = earlier.raw
+        }
+        context.insert(row)
+        // The retention setting is the only thing that may remove plays. Covers
+        // are decoration, so just the newest rows keep one.
+        dropArtworkBeyondLimit()
         removeActivity(olderThanDays: Preferences.shared.historyRetentionDays)
         save()
     }
 
+    private func activity(id: UUID) -> ActivityRecord? {
+        try? context.fetch(FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.id == id })).first
+    }
+
+    /// Carries what happened to a queued play over to its row in History. The two
+    /// share the exact start time, which survives a corrected title or artist.
+    func updateHistory(startedAt: Date, to outcome: SessionOutcome, note: ScrobbleNote? = nil) {
+        let descriptor = FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.startedAt == startedAt })
+        guard let rows = try? context.fetch(descriptor) else { return }
+        for row in rows {
+            let stored = row.storedOutcome
+            // Last.fm can accept a play just as it is removed from the queue.
+            let wasSentAnyway = outcome == .submitted && stored.note == .removed
+            guard wasSentAnyway || [.queued, .submitted, .failed].contains(stored.outcome) else { continue }
+            row.outcomeRaw = StoredOutcome(outcome, note: note).raw
+        }
+    }
+
+    /// Earlier versions left every sent play marked as waiting. A play leaves the
+    /// queue once Last.fm accepts it, so one that is no longer there was sent.
+    @discardableResult
+    func settleSentPlays() -> Int {
+        let queuedRaw = SessionOutcome.queued.rawValue
+        let submittedRaw = QueueState.submitted.rawValue
+        guard
+            let rows = try? context.fetch(FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.outcomeRaw == queuedRaw })),
+            !rows.isEmpty,
+            let unsent = try? context.fetch(FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.stateRaw != submittedRaw }))
+        else { return 0 }
+        let states = Dictionary(unsent.map { ($0.startedAt, $0.state) }, uniquingKeysWith: { first, _ in first })
+        var changed = 0
+        for row in rows {
+            switch states[row.startedAt] {
+            case nil: row.outcomeRaw = SessionOutcome.submitted.rawValue
+            case .permanentlyFailed: row.outcomeRaw = SessionOutcome.failed.rawValue
+            default: continue
+            }
+            changed += 1
+        }
+        if changed > 0 { save() }
+        return changed
+    }
+
+    private func dropArtworkBeyondLimit() {
+        guard let count = try? context.fetchCount(FetchDescriptor<ActivityRecord>()),
+            count > IntegrationPolicy.historyArtworkRecordLimit
+        else { return }
+        var descriptor = FetchDescriptor<ActivityRecord>(sortBy: [SortDescriptor(\.startedAt, order: .reverse)])
+        descriptor.fetchOffset = IntegrationPolicy.historyArtworkRecordLimit
+        // One play is added at a time, so a short window past the limit is enough.
+        descriptor.fetchLimit = 5
+        guard let rows = try? context.fetch(descriptor) else { return }
+        for row in rows where row.artworkData != nil { row.artworkData = nil }
+    }
+
     func backfillArtwork(for persistentID: String, artworkData: Data) {
         let descriptor = FetchDescriptor<ActivityRecord>(
-            predicate: #Predicate { $0.persistentID == persistentID }
+            predicate: #Predicate { $0.persistentID == persistentID && $0.artworkData == nil },
+            sortBy: [SortDescriptor(\.startedAt, order: .reverse)]
         )
-        guard let records = try? context.fetch(descriptor) else { return }
-        let missingArtwork = records.filter { $0.artworkData == nil }
-        guard !missingArtwork.isEmpty else { return }
-        missingArtwork.forEach { $0.artworkData = artworkData }
+        guard let missingArtwork = try? context.fetch(descriptor), !missingArtwork.isEmpty,
+            let thumbnail = HistoryArtwork.thumbnail(from: artworkData)
+        else { return }
+        missingArtwork.forEach { $0.artworkData = thumbnail }
         save()
     }
 
@@ -282,8 +360,18 @@ final class PersistenceStore {
     @discardableResult
     func enqueue(_ session: PlaybackSession, now: Date = .now) -> QueueAdmission {
         let key = session.duplicateKey
-        let descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.duplicateKey == key })
-        guard (try? context.fetchCount(descriptor)) == 0 else { return .duplicate }
+        let legacyKey = session.legacyDuplicateKey
+        let startedAt = session.startedAt
+        let descriptor = FetchDescriptor<ScrobbleRecord>(
+            predicate: #Predicate { $0.duplicateKey == key || ($0.duplicateKey == legacyKey && $0.startedAt == startedAt) }
+        )
+        do {
+            guard try context.fetchCount(descriptor) == 0 else { return .duplicate }
+        } catch {
+            // A failed lookup is not evidence of a duplicate. Say so instead of
+            // silently dropping the play.
+            return rejectQueue("Aura could not read its scrobble queue. \(Redactor.redact(error.localizedDescription))")
+        }
 
         let pendingRaw = QueueState.pending.rawValue
         let retryingRaw = QueueState.retrying.rawValue
@@ -320,6 +408,7 @@ final class PersistenceStore {
         record.attempts = 0
         record.nextAttemptAt = now
         record.lastError = nil
+        updateHistory(startedAt: record.startedAt, to: .queued)
         save()
         return true
     }
@@ -327,6 +416,8 @@ final class PersistenceStore {
     func removeScrobble(id: UUID) {
         let descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.id == id })
         guard let record = try? context.fetch(descriptor).first else { return }
+        // An accepted play stays listed for a moment; removing it takes nothing back.
+        if record.state != .submitted { updateHistory(startedAt: record.startedAt, to: .played, note: .removed) }
         context.delete(record)
         save()
     }
@@ -347,6 +438,27 @@ final class PersistenceStore {
             record.attempts = 0
             record.nextAttemptAt = now
             record.lastError = nil
+            updateHistory(startedAt: record.startedAt, to: .queued)
+        }
+        save()
+        return records.count
+    }
+
+    /// Versions before 2.1 gave up after ten failed attempts even when Last.fm was
+    /// simply unreachable. Puts those plays back in line; plays Last.fm refused
+    /// outright stopped on an earlier attempt and stay where they are.
+    @discardableResult
+    func rearmScrobblesAbandonedByAttemptLimit(now: Date = .now) -> Int {
+        let failedRaw = QueueState.permanentlyFailed.rawValue
+        let descriptor = FetchDescriptor<ScrobbleRecord>(
+            predicate: #Predicate { $0.stateRaw == failedRaw && $0.attempts >= 10 }
+        )
+        guard let records = try? context.fetch(descriptor), !records.isEmpty else { return 0 }
+        for record in records {
+            record.state = .pending
+            record.attempts = 0
+            record.nextAttemptAt = now
+            updateHistory(startedAt: record.startedAt, to: .queued)
         }
         save()
         return records.count
@@ -361,7 +473,10 @@ final class PersistenceStore {
             predicate: #Predicate { $0.stateRaw == stateRaw }
         )
         guard let records = try? context.fetch(descriptor), !records.isEmpty else { return 0 }
-        records.forEach(context.delete)
+        for record in records {
+            if state != .submitted { updateHistory(startedAt: record.startedAt, to: .played, note: .removed) }
+            context.delete(record)
+        }
         save()
         return records.count
     }
@@ -389,6 +504,7 @@ final class PersistenceStore {
         record.attempts = 0
         record.nextAttemptAt = now
         record.lastError = nil
+        updateHistory(startedAt: record.startedAt, to: .queued)
         save()
         return true
     }
@@ -401,10 +517,11 @@ final class PersistenceStore {
 
     func recordHealth(_ integration: IntegrationID, state: IntegrationState, at timestamp: Date = .now) {
         let integrationRaw = integration.rawValue
-        let descriptor = FetchDescriptor<IntegrationHealthEvent>(
+        var descriptor = FetchDescriptor<IntegrationHealthEvent>(
             predicate: #Predicate { $0.integrationRaw == integrationRaw },
             sortBy: [SortDescriptor(\.timestamp, order: .reverse)]
         )
+        descriptor.fetchLimit = 1
         if let latest = try? context.fetch(descriptor).first,
             latest.stateRaw == state.rawValue
         {
@@ -418,10 +535,11 @@ final class PersistenceStore {
     func lastSuccessfulIntegrationDate(_ integration: IntegrationID) -> Date? {
         let integrationRaw = integration.rawValue
         let connected = IntegrationState.connected.rawValue
-        let descriptor = FetchDescriptor<IntegrationHealthEvent>(
+        var descriptor = FetchDescriptor<IntegrationHealthEvent>(
             predicate: #Predicate { $0.integrationRaw == integrationRaw && $0.stateRaw == connected },
             sortBy: [SortDescriptor(\.timestamp, order: .reverse)]
         )
+        descriptor.fetchLimit = 1
         return try? context.fetch(descriptor).first?.timestamp
     }
 
@@ -461,6 +579,11 @@ final class PersistenceStore {
         overflowDescriptor.fetchLimit = count - limit
         guard let overflow = try? context.fetch(overflowDescriptor) else { return }
         overflow.forEach(context.delete)
+    }
+
+    func activityCount(olderThanDays days: Int) -> Int {
+        guard days > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: .now) else { return 0 }
+        return (try? context.fetchCount(FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.startedAt < cutoff }))) ?? 0
     }
 
     private func removeActivity(olderThanDays days: Int) {

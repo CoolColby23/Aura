@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The Aura palette. Values are canonical in `brand/design-tokens.md`; change them
-/// there first, then here and in `iOS/CompanionTheme.swift`.
+/// there first, then here.
 enum BrandColors {
     // The Aura sweep. Warm entry through to cool exit; used for the halo mark and
     // live playback state, and nowhere else.
@@ -149,36 +149,39 @@ enum BrandMetrics {
     /// The outer padding of a scrolling detail screen, so switching sidebar
     /// sections does not shift the content inset.
     static let screenPadding = BrandSpacing.xl
+
+    /// Between the blocks of a page: the header, then each titled section.
+    static let sectionSpacing = BrandSpacing.xl
+
+    /// The leading inset of a divider inside a row group, so it starts under the
+    /// row's text rather than under its artwork or symbol tile.
+    static let rowDividerInset: CGFloat = 60
+
+    /// The now-playing artwork on the dashboard stage, wide and narrow.
+    static let stageArtwork: CGFloat = 340
+    static let stageArtworkCompact: CGFloat = 220
+
+    /// The artwork thumbnail at the front of a history or queue row.
+    static let rowArtwork: CGFloat = 48
 }
 
 enum BrandTypography {
-    static let heroTitle = Font.system(size: 40, weight: .bold, design: .rounded)
+    static let heroTitle = Font.system(size: 46, weight: .bold, design: .rounded)
+    /// The large title that opens every dashboard page. The window toolbar no
+    /// longer repeats it, so this is the one place a page names itself.
+    static let pageTitle = Font.system(size: 30, weight: .bold, design: .rounded)
     static let sectionTitle = Font.system(size: 24, weight: .semibold, design: .rounded)
     static let cardTitle = Font.system(size: 18, weight: .semibold, design: .rounded)
+    /// A heading for a group of rows or a surface within a page.
+    static let groupTitle = Font.system(size: 15, weight: .semibold, design: .rounded)
+    /// Headline numbers — listen counts, minutes, the recap. Always paired with
+    /// `.monospacedDigit()` so a changing value does not jitter.
+    static let statValue = Font.system(size: 30, weight: .semibold, design: .rounded)
     static let body = Font.system(size: 15, weight: .regular, design: .rounded)
     static let caption = Font.system(size: 12, weight: .medium, design: .rounded)
+    /// The small label above a value, in sentence case.
+    static let label = Font.system(size: 12, weight: .medium)
     static let mono = Font.system(size: 12, weight: .regular, design: .monospaced)
-}
-
-/// Elevation is a tinted glow, never a hard black drop shadow.
-///
-/// Applied by `auraCard` and `auraHeroGlow` in `Compatibility.swift`. The tint is
-/// the active theme's primary rather than a fixed indigo, so custom themes stay
-/// coherent instead of glowing the wrong colour.
-enum BrandElevation {
-    case low, high
-
-    var radius: CGFloat { self == .low ? 12 : 28 }
-    var y: CGFloat { self == .low ? 4 : 10 }
-
-    func color(tint: Color, scheme: ColorScheme) -> Color {
-        switch (self, scheme) {
-        case (.low, .dark): tint.opacity(0.22)
-        case (.low, _): tint.opacity(0.10)
-        case (.high, .dark): tint.opacity(0.30)
-        case (.high, _): tint.opacity(0.14)
-        }
-    }
 }
 
 /// The Aura halo: a soft gradient ring with a small core, drawn natively so it
@@ -218,18 +221,7 @@ struct BrandMark: View {
         .accessibilityLabel("Aura")
     }
 
-    /// The brand sweep for the default theme; a two-stop sweep in the theme's own
-    /// colors otherwise, so custom themes still tint the mark.
-    private var shading: AnyShapeStyle {
-        if theme.id == AppTheme.defaultID { return AnyShapeStyle(BrandColors.sweep(angle: sweep)) }
-        return AnyShapeStyle(
-            AngularGradient(
-                gradient: Gradient(colors: [theme.secondaryColor, theme.primaryColor, theme.secondaryColor]),
-                center: .center,
-                angle: sweep
-            )
-        )
-    }
+    private var shading: AnyShapeStyle { theme.haloShading(angle: sweep) }
 
     private func ring(size: CGFloat, width: CGFloat, shading: AnyShapeStyle) -> some View {
         Circle()
@@ -244,31 +236,67 @@ struct BrandMark: View {
     }
 }
 
-/// The brand motion signature: the halo's gradient sweeps slowly around the ring
-/// while something is playing. Freezes in place — never hides — under Reduce Motion.
-struct SweepingBrandMark: View {
-    var isPlaying = false
-    var monochrome = false
+extension AppTheme {
+    /// The halo's shading: the brand sweep for the default theme, and a two-stop
+    /// sweep in the theme's own colors otherwise, so custom themes still tint the
+    /// mark and the live artwork glow.
+    func haloShading(angle: Angle = .zero) -> AnyShapeStyle {
+        if id == AppTheme.defaultID { return AnyShapeStyle(BrandColors.sweep(angle: angle)) }
+        return AnyShapeStyle(
+            AngularGradient(
+                gradient: Gradient(colors: [secondaryColor, primaryColor, secondaryColor]),
+                center: .center,
+                angle: angle
+            )
+        )
+    }
+}
+
+/// The brand motion signature: one revolution of the sweep every 12 seconds,
+/// while and only while something is playing. Freezes in place — never hides —
+/// under Reduce Motion or in a window the person is not using, where it would
+/// only cost power. Shared by the halo mark and the live artwork glow so the
+/// two always turn together.
+struct BrandSweep<Content: View>: View {
+    var isPlaying: Bool
+    @ViewBuilder var content: (Angle) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
 
     /// One revolution every 12 seconds.
-    private static let period: TimeInterval = 12
+    static var period: TimeInterval { 12 }
+    /// The sweep turns 30° a second behind a blur, so 12 frames look the same as
+    /// 30 and cost far less.
+    static var frameInterval: TimeInterval { 1.0 / 12.0 }
 
     var body: some View {
         TimelineView(
             .animation(
-                minimumInterval: reduceMotion || !isPlaying ? 1_000_000 : 1.0 / 30.0,
-                paused: reduceMotion || !isPlaying
+                minimumInterval: isTurning ? Self.frameInterval : 1_000_000,
+                paused: !isTurning
             )
         ) { context in
-            BrandMark(monochrome: monochrome, sweep: sweepAngle(at: context.date))
+            content(sweepAngle(at: context.date))
         }
     }
+
+    private var isTurning: Bool { isPlaying && !reduceMotion && controlActiveState != .inactive }
 
     private func sweepAngle(at date: Date) -> Angle {
         guard isPlaying, !reduceMotion else { return .zero }
         let phase = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period)
         return .degrees(phase / Self.period * 360)
+    }
+}
+
+struct SweepingBrandMark: View {
+    var isPlaying = false
+    var monochrome = false
+
+    var body: some View {
+        BrandSweep(isPlaying: isPlaying) { angle in
+            BrandMark(monochrome: monochrome, sweep: angle)
+        }
     }
 }
 

@@ -26,7 +26,7 @@ struct DiscordPresenceProfile: Codable, Equatable, Identifiable {
         activityName: "Aura", lineOne: DiscordLineFormat.title.rawValue,
         lineTwo: DiscordLineFormat.artistAndAlbum.rawValue,
         customLineOne: "Listening to {artist}", customLineTwo: "{title} • {album}",
-        showAlbum: true, timerStyle: DiscordTimerStyle.remaining.rawValue,
+        showAlbum: true, timerStyle: DiscordTimerStyle.progress.rawValue,
         sharePaused: false, pausedText: "Paused • {artist}",
         largeImage: DiscordLargeImage.artwork.rawValue, largeImageText: "{album}",
         smallImage: DiscordSmallImage.playbackPlatform.rawValue,
@@ -52,7 +52,7 @@ struct DiscordPresenceProfile: Codable, Equatable, Identifiable {
         lineTwo: DiscordLineFormat.custom.rawValue,
         customLineOne: "{title} • {position}/{duration}",
         customLineTwo: "{artist} — {album}", showAlbum: true,
-        timerStyle: DiscordTimerStyle.remaining.rawValue, sharePaused: true,
+        timerStyle: DiscordTimerStyle.progress.rawValue, sharePaused: true,
         pausedText: "Paused • {artist}", largeImage: DiscordLargeImage.artwork.rawValue,
         largeImageText: "{album}", smallImage: DiscordSmallImage.playbackPlatform.rawValue,
         smallImageText: "Playing on {platform}", showLink: true, buttonLabel: ""
@@ -105,40 +105,43 @@ struct ScrobbleExclusionRules: Equatable {
     let albums: [String]
     let titleTerms: [String]
     let platforms: Set<PlaybackPlatform>
+    let exclusions: [ScrobbleExclusion]
 
     init(
         artistsText: String, albumsText: String, titleTermsText: String,
-        platforms: Set<PlaybackPlatform>
+        platforms: Set<PlaybackPlatform>, exclusions: [ScrobbleExclusion] = []
     ) {
         artists = Self.values(in: artistsText)
         albums = Self.values(in: albumsText)
         titleTerms = Self.values(in: titleTermsText)
         self.platforms = platforms
+        self.exclusions = exclusions
     }
 
     func reason(for track: TrackMetadata) -> String? {
-        if platforms.contains(track.platform) {
-            return "Scrobbling is disabled for \(track.platform.rawValue)."
+        switch match(for: track) {
+        case .excludedApp: "Scrobbling is disabled for \(track.platform.rawValue)."
+        case .excludedSong: "You chose not to scrobble this song."
+        case .excludedArtist: "This artist is excluded from scrobbling."
+        case .excludedAlbum: "This album is excluded from scrobbling."
+        case .excludedTitle: "This track matches an excluded title term."
+        default: nil
         }
-        let artist = normalized(track.artist)
-        if artists.contains(where: { normalized($0) == artist }) {
-            return "This artist is excluded from scrobbling."
-        }
-        if let album = track.album.map(normalized),
-            albums.contains(where: { normalized($0) == album })
-        {
-            return "This album is excluded from scrobbling."
-        }
-        let title = normalized(track.title)
-        if titleTerms.contains(where: { title.contains(normalized($0)) }) {
-            return "This track matches an excluded title term."
-        }
-        return nil
     }
 
-    private func normalized(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    /// The first rule that keeps a track off Last.fm.
+    func match(for track: TrackMetadata) -> ScrobbleNote? {
+        let normalized = ScrobbleExclusion.normalized
+        if platforms.contains(track.platform) { return .excludedApp }
+        if let rule = exclusions.first(where: { $0.matches(title: track.title, artist: track.artist) }) {
+            return rule.title == nil ? .excludedArtist : .excludedSong
+        }
+        let artist = normalized(track.artist)
+        if artists.contains(where: { normalized($0) == artist }) { return .excludedArtist }
+        if let album = track.album.map(normalized), albums.contains(where: { normalized($0) == album }) { return .excludedAlbum }
+        let title = normalized(track.title)
+        if titleTerms.contains(where: { title.contains(normalized($0)) }) { return .excludedTitle }
+        return nil
     }
 
     private static func values(in text: String) -> [String] {
@@ -158,7 +161,8 @@ extension Preferences {
             artistsText: excludedScrobbleArtists,
             albumsText: excludedScrobbleAlbums,
             titleTermsText: excludedScrobbleTitleTerms,
-            platforms: excludedScrobblePlatforms
+            platforms: excludedScrobblePlatforms,
+            exclusions: scrobbleExclusions
         )
     }
 }

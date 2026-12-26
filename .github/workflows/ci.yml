@@ -32,8 +32,8 @@ jobs:
         run: ./scripts/verify-swift-format.sh
       - name: Test
         run: swift test --enable-code-coverage
-      - name: Verify iOS companion
-        run: ./scripts/verify-ios-companion.sh
+      - name: Test release scripts
+        run: python3 -B -m unittest discover -s Tests/ScriptTests
       - name: Verify widget extension source
         run: ./scripts/verify-widget-source.sh
       - name: Report code coverage

@@ -12,12 +12,7 @@ actor CredentialStore {
     private var values: [String: String]
 
     init(baseDirectory: URL? = nil) {
-        let directory =
-            baseDirectory
-            ?? FileManager.default.urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            ).first!.appendingPathComponent("Aura", isDirectory: true)
+        let directory = baseDirectory ?? Self.defaultDirectory
         fileURL = directory.appendingPathComponent("credentials.json")
         if let data = try? Data(contentsOf: fileURL),
             let decoded = try? JSONDecoder().decode([String: String].self, from: data)
@@ -34,6 +29,25 @@ actor CredentialStore {
         }
     }
 
+    /// Tests must never act as the signed-in person, so a test process gets an
+    /// empty folder of its own instead of the real credentials.
+    static let defaultDirectory: URL = {
+        if isTestProcess {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("AuraTests-\(UUID().uuidString)", isDirectory: true)
+                .appendingPathComponent("Aura", isDirectory: true)
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first!.appendingPathComponent("Aura", isDirectory: true)
+    }()
+
+    static let isTestProcess: Bool = {
+        let process = ProcessInfo.processInfo
+        return ["xctest", "swiftpm-testing-helper"].contains(process.processName)
+            || process.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+    }()
+
     /// Credentials written by PresenceFM builds, read only when this build has
     /// none of its own. Returns `nil` when the legacy file is absent or unreadable.
     private static func legacyValues(newDirectory: URL) -> [String: String]? {
@@ -49,8 +63,10 @@ actor CredentialStore {
     }
 
     func set(_ value: String, for credential: Credential) throws {
-        if value.isEmpty { values.removeValue(forKey: credential.rawValue) } else { values[credential.rawValue] = value }
-        try persist()
+        var updated = values
+        if value.isEmpty { updated.removeValue(forKey: credential.rawValue) } else { updated[credential.rawValue] = value }
+        try Self.write(updated, to: fileURL)
+        values = updated
     }
 
     func value(for credential: Credential) -> String? {
@@ -58,12 +74,10 @@ actor CredentialStore {
     }
 
     func remove(_ credential: Credential) throws {
-        values.removeValue(forKey: credential.rawValue)
-        try persist()
-    }
-
-    private func persist() throws {
-        try Self.write(values, to: fileURL)
+        var updated = values
+        updated.removeValue(forKey: credential.rawValue)
+        try Self.write(updated, to: fileURL)
+        values = updated
     }
 
     private static func write(_ values: [String: String], to fileURL: URL) throws {

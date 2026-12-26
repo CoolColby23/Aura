@@ -78,12 +78,11 @@ for required in ("robots.txt", "sitemap.xml", "styles.css", "script.js"):
 
 callback = root / "lastfm-callback.html"
 if not callback.is_file():
-    errors.append("missing Last.fm callback bridge")
+    errors.append("missing Last.fm callback page")
 else:
     callback_source = callback.read_text(encoding="utf-8")
-    for required_text in ("aura://lastfm-auth", "URLSearchParams", "encodeURIComponent"):
-        if required_text not in callback_source:
-            errors.append(f"Last.fm callback bridge is missing {required_text}")
+    if "aura://now-playing" not in callback_source:
+        errors.append("Last.fm callback page has no link back to Aura")
 
 if errors:
     print("Website verification failed:", file=sys.stderr)
