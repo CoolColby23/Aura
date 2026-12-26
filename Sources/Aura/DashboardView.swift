@@ -11,6 +11,12 @@ struct DashboardView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 216, max: 280)
         } detail: {
             detail
+                // On the page, not the whole window, where it covered the sidebar.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if let issue = model.persistenceIssue {
+                        PersistenceRecoveryBanner(message: issue)
+                    }
+                }
                 .toolbar(removing: .title)
                 .toolbar {
                     ToolbarItem(placement: .navigation) {
@@ -25,11 +31,6 @@ struct DashboardView: View {
         .sheet(isPresented: $model.onboardingPresented) { OnboardingView().environment(model) }
         .sheet(isPresented: $model.commandPalettePresented) {
             CommandPaletteView().environment(model)
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let issue = model.persistenceIssue {
-                PersistenceRecoveryBanner(message: issue)
-            }
         }
         .frame(minWidth: DashboardLayout.minimumWidth, minHeight: DashboardLayout.minimumHeight)
     }

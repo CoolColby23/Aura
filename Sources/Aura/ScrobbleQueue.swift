@@ -22,6 +22,8 @@ final class ScrobbleQueue {
     /// Set when Last.fm refuses the account rather than a play. Submitting more
     /// plays cannot help until the person reconnects or asks for a retry.
     private(set) var isWaitingForAccount = false
+    /// Counts refusals, so an older success arriving late cannot clear a newer one.
+    private(set) var accountRefusals = 0
     private var consecutiveConnectionFailures = 0
     private var connectionPausedUntil = Date.distantPast
 
@@ -60,6 +62,14 @@ final class ScrobbleQueue {
     }
 
     func stop() { processingTask?.cancel(); processingTask = nil }
+
+    /// Last.fm just accepted the signed-in account for something else, so plays held
+    /// back by an earlier refusal can go out again.
+    func accountWasAccepted() {
+        guard isWaitingForAccount else { return }
+        resume()
+        Task { await process() }
+    }
 
     /// Clears connection-level pauses after the person reconnects or retries.
     func resume() {
@@ -147,7 +157,10 @@ final class ScrobbleQueue {
             } catch {
                 let failure = error as? LastFMError ?? .transport(Redactor.redact(error.localizedDescription))
                 let stopsDrain = failure.isAccountIssue || failure.isConnectionIssue
-                if failure.isAccountIssue { isWaitingForAccount = true }
+                if failure.isAccountIssue {
+                    isWaitingForAccount = true
+                    accountRefusals += 1
+                }
                 if failure.isConnectionIssue {
                     // Every other play would hit the same wall, each after its own
                     // timeout. Pause the queue briefly instead of failing them all.

@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.0.2 - Unreleased
+
+### Counting plays
+
+- A song that was already paused past its halfway point when Aura opened is no longer sent to Last.fm as a play unless you resume it.
+- Pausing a song no longer switches Aura to another app that also has a paused song.
+- Aura stays with the app that is already playing when a second one starts.
+- One missed answer from a music app no longer ends the song or clears Now Playing.
+- Songs stopped early keep their cover in History.
+
+### Last.fm and backups
+
+- Opening History no longer shows Last.fm as connected while plays are waiting for you to sign in again.
+- Backups that contain a play without a title can be restored.
+- Restoring a backup turns Last.fm off, and every page now shows that.
+
+### Fixes to the window
+
+- History no longer hides the sidebar when there are no plays yet.
+- The message about a damaged database no longer covers the sidebar.
+- Play times and counts are easier to read, and the Last.fm key fields in the setup guide are labelled for VoiceOver.
+- Last.fm says "Sign-in needed" instead of "Authorization expired", which also appeared before anyone had signed in.
+- Data settings no longer say history never leaves this Mac, since backups include it.
+
 ## 2.0.1 - 2026-12-26
 
 ### Reliability overhaul

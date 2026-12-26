@@ -60,16 +60,17 @@ final class AppModel {
     /// once per poll. Progress bars advance on their own between changes.
     @ObservationIgnored private var latestSnapshot = PlaybackSnapshot(track: nil, state: .stopped, position: 0, observedAt: .now, confidence: .high)
     @ObservationIgnored private var latestSession: PlaybackSession?
+    @ObservationIgnored private var stoppedArtworkData: Data?
     @ObservationIgnored private var metricsPublishedAt = Date.distantPast
     @ObservationIgnored let store: PersistenceStore
     @ObservationIgnored private let clock: any AppClock
-    @ObservationIgnored private let credentials = CredentialStore()
+    @ObservationIgnored private let credentials: CredentialStore
     @ObservationIgnored private let monitor: PlaybackMonitor
     @ObservationIgnored private let tracker = PlaybackSessionTracker()
     @ObservationIgnored private let artwork: ArtworkService
     @ObservationIgnored private let notifications: NotificationCoordinator
     @ObservationIgnored private lazy var discord = DiscordPresenceClient(applicationID: preferences.discordApplicationID)
-    @ObservationIgnored private lazy var lastFM = LastFMClient(credentials: credentials, clock: clock)
+    @ObservationIgnored private let lastFM: LastFMClient
     @ObservationIgnored private let ytmDesktop = YTMDesktopClient()
     @ObservationIgnored private lazy var queue = ScrobbleQueue(store: store, client: lastFM, clock: clock)
     @ObservationIgnored private var monitoringTask: Task<Void, Never>?
@@ -93,9 +94,13 @@ final class AppModel {
         clock: any AppClock = SystemAppClock(),
         launchInDemoMode: Bool = false,
         playbackMonitor: PlaybackMonitor? = nil,
-        artworkService: ArtworkService? = nil
+        artworkService: ArtworkService? = nil,
+        credentials: CredentialStore = CredentialStore(),
+        lastFMSession: URLSession = .shared
     ) {
         self.store = store
+        self.credentials = credentials
+        self.lastFM = LastFMClient(credentials: credentials, session: lastFMSession, clock: clock)
         self.checkpoints = store.storeURL.map(SessionCheckpointStore.init(storeURL:))
         self.preferences = preferences
         self.notifications = notifications
@@ -179,8 +184,16 @@ final class AppModel {
             let stream = await monitor.snapshots()
             for await update in stream {
                 let value = update.playback
+                if value.track == nil, value.confidence == .low, update.providerHealth.values.contains(.notResponding) {
+                    // The player missed an answer. Keep showing its song until it
+                    // answers again or the monitor gives up on it.
+                    applyProviderHealth(update.providerHealth)
+                    await handle(await tracker.ingest(value), finalizedArtworkData: artworkData)
+                    continue
+                }
                 let changedTrack = latestSnapshot.track?.identity != value.track?.identity
-                let previousArtworkData = artworkData
+                // The cover of whatever just ended, if anything did.
+                let endedArtworkData = artworkData ?? stoppedArtworkData
                 latestSnapshot = value
                 if Self.looksDifferent(value, from: snapshot) { snapshot = value }
                 WidgetSnapshotService.publish(value, isPrivate: isPrivate)
@@ -191,6 +204,8 @@ final class AppModel {
                 applyProviderHealth(update.providerHealth)
                 if changedTrack {
                     artworkTask?.cancel()
+                    // A stopped song is recorded a moment later, after a grace period.
+                    stoppedArtworkData = value.track == nil ? endedArtworkData : nil
                     setArtworkData(nil)
                     artworkLoadState =
                         value.track == nil
@@ -202,7 +217,7 @@ final class AppModel {
                 if musicStatus != nextMusicStatus { musicStatus = nextMusicStatus }
                 await handle(
                     await tracker.ingest(value),
-                    finalizedArtworkData: changedTrack ? previousArtworkData : artworkData
+                    finalizedArtworkData: endedArtworkData
                 )
                 await saveCheckpointIfNeeded(force: changedTrack)
                 // Publish the new metadata immediately. Artwork is allowed to arrive in a
@@ -466,7 +481,9 @@ final class AppModel {
             lastFMRemoteTracksUpdatedAt = clock.now
             lastFMRemoteTracksError = nil
             lastFMHistoryNeedsPro = false
-            if lastFMStatus != .connected { lastFMStatus = .connected }
+            // Reading public history works without a valid login, so it cannot
+            // clear a refused one.
+            if lastFMStatus != .connected, !queue.isWaitingForAccount { lastFMStatus = .connected }
         } catch {
             let failure = error as? LastFMError
             lastFMRemoteTracksError = error.localizedDescription
@@ -554,7 +571,13 @@ final class AppModel {
                 {
                     Task { [weak self] in
                         guard let self else { return }
-                        do { try await self.lastFM.updateNowPlaying(session); self.lastFMStatus = .connected } catch { self.updateLastFMStatus(for: error) }
+                        let refusals = self.queue.accountRefusals
+                        do {
+                            try await self.lastFM.updateNowPlaying(session)
+                            guard refusals == self.queue.accountRefusals, self.preferences.lastFMEnabled else { return }
+                            self.lastFMStatus = .connected
+                            self.queue.accountWasAccepted()
+                        } catch { self.updateLastFMStatus(for: error) }
                     }
                 }
             case .updated(let session): show(session)
@@ -599,6 +622,8 @@ final class AppModel {
         }
         activeSession = nil
         latestSession = nil
+        // A song that was only ever seen paused was never played.
+        guard session.outcome != .interrupted || session.accumulatedPlayTime > 0 else { return }
         let isDemoSession = DemoPlaybackSequence.contains(
             persistentID: session.track.identity.persistentID
         )
@@ -747,7 +772,21 @@ final class AppModel {
     func setLastFMEnabled(_ enabled: Bool) {
         preferences.lastFMEnabled = enabled
         lastFMStatus = enabled ? (lastFMUsername.isEmpty ? .authorizationExpired : .connected) : .disabled
-        if enabled { Task { await queue.process() } }
+        if enabled {
+            queue.resume()
+            Task { await queue.process() }
+        }
+    }
+
+    /// Brings the running app in line with settings and history that were just
+    /// replaced from a backup.
+    func backupWasRestored() {
+        recentSessions.removeAll()
+        store.settleSentPlays()
+        schedulePrivacyExpiration()
+        WidgetSnapshotService.publish(latestSnapshot, isPrivate: isPrivate)
+        setLastFMEnabled(preferences.lastFMEnabled)
+        setDiscordEnabled(preferences.discordEnabled)
     }
 
     func refreshDiscord() {
@@ -1251,7 +1290,7 @@ final class AppModel {
             await notifications.notifyOnce(
                 key: "lastfm-authorization",
                 title: "Reconnect Last.fm",
-                body: "Your Last.fm authorization expired. Open Aura to reconnect.",
+                body: "Open Aura to sign in to Last.fm. Plays wait until then.",
                 section: .settings
             )
         } else {

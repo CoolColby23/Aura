@@ -174,8 +174,10 @@ struct OnboardingView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         SecureField("API key", text: $model.credentialDraft.lastFMAPIKey)
+                            .accessibilityLabel("API key")
                             .textFieldStyle(.roundedBorder)
                         SecureField("Shared secret", text: $model.credentialDraft.lastFMSecret)
+                            .accessibilityLabel("Shared secret")
                             .textFieldStyle(.roundedBorder)
                         HStack {
                             Button("Authorize in Browser") { Task { await model.beginLastFMAuthorization() } }

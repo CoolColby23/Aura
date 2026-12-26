@@ -115,7 +115,7 @@ protocol PlaybackProvider: Sendable {
 }
 
 actor PlaybackCoordinator {
-    private var activeProvider: PlaybackProviderID?
+    private(set) var activeProvider: PlaybackProviderID?
 
     func select(
         _ snapshots: [ProviderSnapshot],
@@ -135,6 +135,11 @@ actor PlaybackCoordinator {
             activeProvider = providerID(for: selected)
             return selected
         }
+        // A quiet moment from the active player is not proof that playback ended,
+        // or that a song paused elsewhere has taken its place.
+        if let activeProvider, byProvider[activeProvider]?.health == .notResponding {
+            return PlaybackSnapshot(track: nil, state: .stopped, position: 0, observedAt: now, confidence: .low)
+        }
         if let activeProvider,
             let active = byProvider[activeProvider]?.playback,
             active.state == .paused
@@ -146,13 +151,11 @@ actor PlaybackCoordinator {
             return selected
         }
 
-        // A quiet moment from the active player is not proof that playback ended.
-        let unresolved = byProvider.values.contains { $0.health == .notResponding && $0.provider == activeProvider }
-        if !unresolved { activeProvider = nil }
+        activeProvider = nil
         let permissionBlocked = ordered.contains { $0.health == .permissionRequired }
         return PlaybackSnapshot(
             track: nil, state: .stopped, position: 0, observedAt: now,
-            confidence: permissionBlocked || unresolved ? .low : .high
+            confidence: permissionBlocked ? .low : .high
         )
     }
 

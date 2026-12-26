@@ -2241,7 +2241,7 @@ struct ServiceStatusCopyTests {
         #expect(ServiceStatus.connecting.presentationLabel == "Connecting")
         #expect(ServiceStatus.connected.presentationLabel == "Connected")
         #expect(ServiceStatus.offline.presentationLabel == "Offline")
-        #expect(ServiceStatus.authorizationExpired.presentationLabel == "Authorization expired")
+        #expect(ServiceStatus.authorizationExpired.presentationLabel == "Sign-in needed")
         #expect(ServiceStatus.failed("transport timeout").presentationLabel == "Needs attention")
         #expect(ServiceStatus.failed("transport timeout").detailLabel == "transport timeout")
         #expect(IntegrationID.youtubeMusic.recoveryTitle == "Reconnect")

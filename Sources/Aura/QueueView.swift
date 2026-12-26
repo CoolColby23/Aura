@@ -320,7 +320,7 @@ private struct QueueRow<Actions: View>: View {
                     .foregroundStyle(tint)
                 Text(timingDetail)
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
             .frame(width: BrandMetrics.rowTrailingColumn, alignment: .trailing)
             .accessibilityElement(children: .combine)
