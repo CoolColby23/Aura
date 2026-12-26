@@ -7,6 +7,7 @@ import SwiftUI
 struct MenuBarControlCenterView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
     @Query(Self.newest) private var newestPlays: [ActivityRecord]
     @State private var lastCover: NSImage?
 
@@ -32,6 +33,12 @@ struct MenuBarControlCenterView: View {
         .frame(width: 340)
         .fixedSize(horizontal: false, vertical: true)
         .modifier(CoverLitPage(cover: model.snapshot.track == nil ? lastCover : model.artworkImage))
+        // A menu bar window does not close on Escape by itself.
+        .background {
+            Button("Close") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .hidden()
+        }
         .task { model.start() }
     }
 

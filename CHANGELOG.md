@@ -8,6 +8,7 @@
 - VoiceOver no longer calls every scrobbled play in History "selected", or reads "Album artwork unavailable" before each song.
 - Listening by hour is read as hours and listens, Year in Review by month, and Listens over time by day, week or month.
 - Quick Open says which result the arrow keys picked, and no longer reads each description twice.
+- Escape closes the menu bar panel.
 - Copy, Save and Show on Status & Support say what they act on.
 
 ## 2.0.1 - Unreleased
