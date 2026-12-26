@@ -168,7 +168,7 @@ struct DiagnosticsView: View {
                                     .foregroundStyle(.secondary)
                                 Text(event.timestamp, style: .relative)
                                     .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(.secondary)
                                     .frame(width: 110, alignment: .trailing)
                             }
                             .padding(.vertical, BrandSpacing.xs)

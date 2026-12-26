@@ -237,7 +237,8 @@ private struct SettingsPane: View {
         guard let pendingRestore else { return }
         do {
             try BackupService.restore(pendingRestore, store: model.store, preferences: model.preferences)
-            dataStatus = "Backup restored. Reconnect Last.fm if needed."
+            model.backupWasRestored()
+            dataStatus = "Backup restored. Last.fm stays off until you turn it back on."
         } catch { dataStatus = error.localizedDescription }
         self.pendingRestore = nil
     }
@@ -678,7 +679,7 @@ private struct DataSettingsSections: View {
             Text("Listening History")
         } footer: {
             SettingsFootnote(
-                "History stays on this Mac and is never uploaded by Aura. Finding older plays checks automatic backups and the database from when the app was called PresenceFM. Recovered plays are not sent to Last.fm."
+                "History stays on this Mac unless you make an iCloud backup below. Finding older plays checks automatic backups and the database from when the app was called PresenceFM. Recovered plays are not sent to Last.fm."
             )
         }
         Section {
@@ -698,7 +699,7 @@ private struct DataSettingsSections: View {
             Text("Backup and Restore")
         } footer: {
             SettingsFootnote(
-                "Backups contain listening history, the scrobble queue, and non-secret settings. Credentials, authorization tokens, diagnostics, artwork, and machine-specific paths are left out. Restoring replaces current local data and disconnects Last.fm."
+                "Backups contain listening history, the scrobble queue, and non-secret settings. Credentials, authorization tokens, diagnostics, artwork, and machine-specific paths are left out. Restoring replaces current local data and turns Last.fm off."
             )
         }
         Section {

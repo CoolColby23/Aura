@@ -90,7 +90,7 @@ struct PersistenceRecoveryBanner: View {
     @State private var confirmingEmptySession = false
 
     var body: some View {
-        HStack(spacing: BrandMetrics.cardContentSpacing) {
+        HStack(alignment: .top, spacing: BrandMetrics.cardContentSpacing) {
             SymbolTile(symbol: "externaldrive.badge.exclamationmark", tint: BrandColors.warning)
             VStack(alignment: .leading, spacing: BrandMetrics.titleDetailSpacing) {
                 Text("Local data needs recovery").font(.callout.weight(.semibold))
@@ -98,16 +98,19 @@ struct PersistenceRecoveryBanner: View {
                 if !model.persistenceRecoveryStatus.isEmpty {
                     Text(model.persistenceRecoveryStatus).font(.caption).foregroundStyle(.secondary)
                 }
+                HStack {
+                    if model.usingTemporaryStore {
+                        Button("Restore Database Backup") { model.restoreLatestDatabaseBackup() }
+                        Button("Start Fresh…") { confirmingEmptySession = true }
+                        Button("Restart Aura") { model.restartApplication() }
+                    } else {
+                        Button("Open Data Settings") { model.openSettings(.data) }
+                        Button("Dismiss") { model.persistenceIssue = nil }
+                    }
+                }
+                .padding(.top, BrandSpacing.xs)
             }
-            Spacer()
-            if model.usingTemporaryStore {
-                Button("Restore Database Backup") { model.restoreLatestDatabaseBackup() }
-                Button("Start Fresh…") { confirmingEmptySession = true }
-                Button("Restart Aura") { model.restartApplication() }
-            } else {
-                Button("Open Data Settings") { model.openSettings(.data) }
-                Button("Dismiss") { model.persistenceIssue = nil }
-            }
+            Spacer(minLength: 0)
         }
         .controlSize(.small)
         .padding(.horizontal, BrandSpacing.md)

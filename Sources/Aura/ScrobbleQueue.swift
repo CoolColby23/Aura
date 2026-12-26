@@ -61,6 +61,14 @@ final class ScrobbleQueue {
 
     func stop() { processingTask?.cancel(); processingTask = nil }
 
+    /// Last.fm just accepted the signed-in account for something else, so plays held
+    /// back by a refusal can go out again.
+    func accountWasAccepted() {
+        guard isWaitingForAccount else { return }
+        resume()
+        Task { await process() }
+    }
+
     /// Clears connection-level pauses after the person reconnects or retries.
     func resume() {
         isWaitingForAccount = false

@@ -168,11 +168,6 @@ enum BackupService {
             throw BackupError.unsupportedVersion(backup.formatVersion)
         }
         guard backup.formatVersion > 0 else { throw BackupError.invalidDocument }
-        for record in backup.activity {
-            guard !record.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw BackupError.invalidRecord("a listening-history title is empty")
-            }
-        }
         for record in backup.queue {
             guard QueueState(rawValue: record.state) != nil, record.duration.isFinite, record.duration >= 0 else {
                 throw BackupError.invalidRecord("a queue state or duration is invalid")

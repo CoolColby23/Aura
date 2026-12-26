@@ -146,13 +146,19 @@ actor PlaybackMonitor: PlaybackProviding {
         os_signpost(.begin, log: performanceLog, name: "Playback poll", signpostID: signpostID)
         var snapshots: [ProviderSnapshot] = []
         var durations: [PlaybackProviderID: TimeInterval] = [:]
-        for id in providerPriority where enabledProviders.contains(id) {
+        // The player already in use goes first, so another one starting up does not
+        // interrupt it. The chosen order settles the rest.
+        let current = await coordinator.activeProvider
+        let readingOrder = [current].compactMap { $0 } + providerPriority.filter { $0 != current }
+        for id in readingOrder where enabledProviders.contains(id) {
             if let provider = providers[id] {
                 let measured = await measuredSnapshot(provider)
                 snapshots.append(measured.snapshot); durations[id] = measured.duration
             }
-            let selected = await coordinator.select(snapshots, priority: providerPriority, now: clock.now)
-            if selected.state == .playing && !refreshesAllHealth {
+            // Choosing between paused or silent players needs every reading. Only a
+            // playing one can settle it early.
+            if snapshots.last?.playback?.state == .playing, !refreshesAllHealth {
+                let selected = await coordinator.select(snapshots, priority: providerPriority, now: clock.now)
                 return finishUpdate(selected, startedAt: pollStartedAt, durations: durations, signpostID: signpostID)
             }
         }

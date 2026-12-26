@@ -369,7 +369,7 @@ enum ServiceStatus: Sendable, Equatable {
         case .connecting: "Connecting"
         case .connected: "Connected"
         case .offline: "Offline"
-        case .authorizationExpired: "Authorization expired"
+        case .authorizationExpired: "Sign-in needed"
         case .failed(let message): message
         }
     }

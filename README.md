@@ -9,8 +9,8 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 # Aura
 
 > **Aura was previously called PresenceFM.** The app, its identity, and its bundle
-> identifiers were renamed; the GitHub repository and the `presence-fm.vercel.app`
-> deployment still use the old name until they are renamed separately. Existing
+> identifiers were renamed; only the `presence-fm.vercel.app` website address
+> still uses the old name. Existing
 > installs migrate their listening history and saved credentials automatically on
 > first launch — see [CHANGELOG.md](CHANGELOG.md).
 
@@ -89,11 +89,11 @@ The desktop WidgetKit source is ready, but widget distribution and shared live d
 
 Provider order is configurable under **Settings → Players**. Aura retains an already-playing provider to avoid false transitions; the configured order decides simultaneous starts.
 
-The Queue screen can correct rejected title, artist, and album metadata before retrying while retaining the original listen timestamp and duplicate protection. Diagnostics can copy or save a release-verification snapshot that excludes track metadata, usernames, credentials, and paths.
+Pending Plays can correct rejected title, artist, and album metadata before retrying while retaining the original listen timestamp and duplicate protection. Status & Support can copy or save a release-verification snapshot that excludes track metadata, usernames, credentials, and paths.
 
 Aura exposes Shortcuts actions to start or end Private Mode, check privacy status, and open the dashboard.
 
-Artwork is read from Apple Music and stored only in a bounded temporary cache. Missing or unsupported artwork falls back to the Aura mark.
+Artwork comes from the player, or from Apple's public catalog when the player has none. Full-size covers stay in a bounded temporary cache; History keeps small thumbnails. Missing or unsupported artwork falls back to the Aura mark.
 
 ## Requirements
 

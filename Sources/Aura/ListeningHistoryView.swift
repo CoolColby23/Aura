@@ -64,7 +64,9 @@ private struct ListeningHistoryContent: View {
                         .auraButton(prominent: true)
                     }
                 }
-                .frame(maxHeight: .infinity)
+                // Zero minimum: at its narrowest the message wraps very tall, and the
+                // window would take that height and push the sidebar out of view.
+                .frame(minHeight: 0, maxHeight: .infinity)
             } else {
                 AuraPage(title: tab.pageTitle, subtitle: headerDetail) {
                     headerControls
@@ -194,9 +196,9 @@ private struct ListeningHistoryContent: View {
     private var headerDetail: String {
         switch tab {
         case .overview, .insights:
-            return "\(range.sentence) on this Mac. It never leaves this Mac."
+            return "\(range.sentence) on this Mac."
         case .review:
-            return "Your listening for the whole year. It never leaves this Mac."
+            return "Your listening for the whole year, from plays kept on this Mac."
         case .activity:
             return "Every play Aura recorded, newest first."
         case .lastFM:
@@ -473,7 +475,7 @@ private struct ListeningHistoryContent: View {
                             Spacer()
                             Text("\(group.records.count) \(group.records.count == 1 ? "play" : "plays")")
                                 .font(.caption)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                         }
                         RowGroup {
                             ForEach(Array(group.records.enumerated()), id: \.element.id) { index, record in
@@ -951,7 +953,7 @@ private struct HistoryRow: View {
             }
             Text(record.startedAt, format: .dateTime.hour().minute())
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .frame(width: 64, alignment: .trailing)
         }
         .padding(.vertical, BrandSpacing.xs + 2)
@@ -1014,7 +1016,7 @@ private struct LastFMRemoteHistoryRow: View {
                 }
             }
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.secondary)
             .frame(width: BrandMetrics.rowTrailingColumn, alignment: .trailing)
         }
         .padding(.vertical, BrandSpacing.xs + 2)
