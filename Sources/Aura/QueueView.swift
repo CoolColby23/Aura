@@ -312,6 +312,7 @@ private struct QueueRow<Actions: View>: View {
                         .padding(.top, 2)
                 }
             }
+            .accessibilityElement(children: .combine)
             Spacer(minLength: BrandMetrics.cardContentSpacing)
             VStack(alignment: .trailing, spacing: BrandSpacing.xs) {
                 Label(record.stateRaw.queueDisplayName, systemImage: symbol)
@@ -322,6 +323,7 @@ private struct QueueRow<Actions: View>: View {
                     .foregroundStyle(.tertiary)
             }
             .frame(width: BrandMetrics.rowTrailingColumn, alignment: .trailing)
+            .accessibilityElement(children: .combine)
             Menu("Actions", systemImage: "ellipsis.circle", content: actions)
                 .menuStyle(.button)
                 .buttonStyle(.plain)

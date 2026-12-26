@@ -271,6 +271,7 @@ private struct ListeningHistoryContent: View {
                     }
                 }
                 .frame(height: 180)
+                .spokenBars(timeline.bars.map { (timeline.spokenDate($0.start), $0.plays) })
                 .accessibilityLabel("Listens over time, \(timeline.unitName.lowercased()), using the active filters")
             }
         }
@@ -381,6 +382,7 @@ private struct ListeningHistoryContent: View {
                     }
                 }
                 .frame(height: 150)
+                .spokenBars(insights.hourlyCounts.filter { $0.plays > 0 }.map { (hourLabel($0.hour), $0.plays) })
                 .accessibilityLabel(hourlyAccessibilitySummary(insights))
             }
         }
@@ -397,6 +399,7 @@ private struct ListeningHistoryContent: View {
                                 Text(item.plays.formatted())
                                     .font(.callout.monospacedDigit())
                                     .foregroundStyle(.secondary)
+                                    .accessibilityLabel(item.plays == 1 ? "1 listen" : "\(item.plays.formatted()) listens")
                             }
                             AuraProgressBar(
                                 value: Double(item.plays),
@@ -444,7 +447,8 @@ private struct ListeningHistoryContent: View {
         guard let peak = insights.hourlyCounts.max(by: { $0.plays < $1.plays }), peak.plays > 0 else {
             return "No hourly listening activity in the selected period"
         }
-        return "Hourly listening activity. The busiest hour begins at \(peak.hour):00 with \(peak.plays) listens."
+        let listens = peak.plays == 1 ? "1 listen" : "\(peak.plays.formatted()) listens"
+        return "Hourly listening activity. The busiest hour begins at \(hourLabel(peak.hour)), with \(listens)."
     }
 
     // MARK: Activity
@@ -746,7 +750,7 @@ private struct StatBlock: View {
                     Label(deltaText(delta.value), systemImage: deltaSymbol(delta.value))
                         .foregroundStyle(delta.value > 0 ? theme.readablePrimary(for: colorScheme) : Color.secondary)
                 } else {
-                    Text(" ")
+                    Text(" ").accessibilityHidden(true)
                 }
             }
             .font(.caption.weight(.semibold).monospacedDigit())
@@ -791,6 +795,22 @@ struct ChartSurface<Content: View>: View {
     }
 }
 
+extension View {
+    /// Reads a chart bar by bar. Left alone, Charts joins many bars into one range,
+    /// such as "16 to 18" or "Nov 22 at 12 AM to Nov 29 at 12 AM".
+    func spokenBars(_ bars: [(name: String, listens: Int)]) -> some View {
+        accessibilityChildren {
+            HStack {
+                ForEach(Array(bars.enumerated()), id: \.offset) { _, bar in
+                    Rectangle()
+                        .accessibilityLabel(bar.name)
+                        .accessibilityValue(bar.listens == 1 ? "1 listen" : "\(bar.listens.formatted()) listens")
+                }
+            }
+        }
+    }
+}
+
 /// A ranking with the covers of what was played.
 struct RankedList: View {
     let items: [RankedListen]
@@ -830,11 +850,15 @@ struct CoverOf: View {
     let matches: (ActivityRecord) -> Bool
 
     var body: some View {
-        if let play = Self.play(in: plays, where: matches) {
-            StoredCover(play: play, size: size, onLoad: onLoad)
-        } else {
-            ArtworkView(image: nil, size: size)
+        // The name is always beside it, so the picture has nothing to add when read aloud.
+        Group {
+            if let play = Self.play(in: plays, where: matches) {
+                StoredCover(play: play, size: size, onLoad: onLoad)
+            } else {
+                ArtworkView(image: nil, size: size)
+            }
         }
+        .accessibilityHidden(true)
     }
 
     /// Reading artwork loads it from disk, so this gives up after a few plays.
@@ -912,6 +936,7 @@ private struct HistoryRow: View {
     var body: some View {
         HStack(spacing: BrandMetrics.cardContentSpacing) {
             ArtworkView(data: currentArtwork ?? record.artworkData, size: BrandMetrics.rowArtwork)
+                .accessibilityHidden(true)
             // In a narrow window the status moves under the song, so neither is cut off.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: BrandSpacing.sm) {
@@ -967,7 +992,7 @@ private struct LastFMRemoteHistoryRow: View {
 
     var body: some View {
         HStack(spacing: BrandMetrics.cardContentSpacing) {
-            remoteArtwork
+            remoteArtwork.accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(track.title)
                     .font(.callout.weight(.semibold))
@@ -1031,7 +1056,8 @@ private struct PlayStatusLabel: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: status.symbol).imageScale(.small)
+            // Hidden because the system reads a checkmark as "selected".
+            Image(systemName: status.symbol).imageScale(.small).accessibilityHidden(true)
             Text(status.rawValue)
         }
         .font(.callout)

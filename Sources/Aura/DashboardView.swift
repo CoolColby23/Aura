@@ -115,6 +115,7 @@ private struct DashboardSidebar: View {
                     Text(pendingRecords.count.formatted())
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                        .accessibilityLabel(pendingRecords.count == 1 ? "1 play waiting" : "\(pendingRecords.count.formatted()) plays waiting")
                 }
             }
             .fontWeight(isSelected ? .semibold : .regular)

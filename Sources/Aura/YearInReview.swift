@@ -163,6 +163,8 @@ struct YearInReviewView: View {
             BarMark(x: .value("Month", bar.start, unit: .month), y: .value("Listens", bar.plays), width: .ratio(0.6))
                 .foregroundStyle(theme.primaryColor.gradient)
                 .clipShape(.rect(cornerRadius: 5, style: .continuous))
+                .accessibilityLabel(bar.start.formatted(.dateTime.month(.wide)))
+                .accessibilityValue(bar.plays == 1 ? "1 listen" : "\(bar.plays.formatted()) listens")
         }
         .chartXAxis {
             AxisMarks(values: .stride(by: .month)) { _ in

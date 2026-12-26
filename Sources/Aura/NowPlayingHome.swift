@@ -163,10 +163,9 @@ private struct ShelfItem: View {
             DontScrobbleMenu(
                 title: play.title, artist: play.artist, platform: play.platformRaw.flatMap(PlaybackPlatform.init(rawValue:)))
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
+        // The button stays the element, so VoiceOver can still press it.
         .accessibilityLabel("\(play.title), \(play.artist)")
-        .accessibilityValue("\(play.status.rawValue). \(play.statusReason ?? "")")
+        .accessibilityValue([play.status.rawValue, play.statusReason].compactMap { $0 }.joined(separator: ". "))
     }
 }
 

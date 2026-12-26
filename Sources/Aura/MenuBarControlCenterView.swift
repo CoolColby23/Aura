@@ -131,12 +131,14 @@ private struct MenuBarNowPlaying: View {
             HStack(spacing: BrandSpacing.md) {
                 if let track = model.snapshot.track {
                     ArtworkView(image: model.artworkImage, size: 96, isPlaying: model.snapshot.state == .playing)
+                        .accessibilityHidden(true)
                         .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
                     words(
                         label: model.snapshot.state == .playing ? track.platform.rawValue : "Paused",
                         title: track.title, artist: track.artist)
                 } else if let lastPlay {
                     StoredCover(play: lastPlay, size: 96, onLoad: onLastCover)
+                        .accessibilityHidden(true)
                         .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
                     words(
                         label: "Played \(lastPlay.startedAt.formatted(.relative(presentation: .named)))",
