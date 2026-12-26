@@ -679,7 +679,7 @@ private struct DataSettingsSections: View {
             Text("Listening History")
         } footer: {
             SettingsFootnote(
-                "History stays on this Mac unless you make an iCloud backup below. Finding older plays checks automatic backups and the database from when the app was called PresenceFM. Recovered plays are not sent to Last.fm."
+                "History stays on this Mac unless you save or back it up somewhere else. Finding older plays checks automatic backups and the database from when the app was called PresenceFM. Recovered plays are not sent to Last.fm."
             )
         }
         Section {

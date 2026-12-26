@@ -11,9 +11,6 @@ actor PlaybackSessionTracker {
     /// Recently ended sessions, newest last. When the same song picks up where it
     /// stopped, the earlier session continues instead of counting as a new play.
     private var finished: [FinishedSession] = []
-    /// How far along a song already was when Aura first saw it, paused. That part
-    /// only counts once the song plays: it may have been sitting there for days.
-    private var positionWhilePaused: TimeInterval?
     /// True until a session restored from disk is matched against live playback.
     private var needsRestoreCheck = false
 
@@ -109,21 +106,25 @@ actor PlaybackSessionTracker {
             if !repeatedTrack, !restoredSessionEnded,
                 let index = finished.lastIndex(where: { Self.continues($0, with: snapshot) })
             {
-                // No `.eligible` event here: if this play already qualified, it was
-                // handled the first time and must not be submitted again.
-                positionWhilePaused = nil
                 var resumed = finished.remove(at: index).session
                 resumed.outcome = .active
                 resumed.track = track
                 resumed.lastPosition = snapshot.position
+                let before = resumed.eligibility
+                if snapshot.state == .playing {
+                    creditPositionWhilePaused(to: &resumed, at: snapshot.position)
+                    resumed.eligibility = eligibility(for: resumed)
+                }
                 active = resumed
                 events.append(.started(resumed))
+                // Only if it qualifies now. A play that already had was handled the
+                // first time and must not be submitted again.
+                if before != .eligible, resumed.eligibility == .eligible { events.append(.eligible(resumed)) }
                 lastObservedAt = snapshot.observedAt
                 lastState = snapshot.state
                 return events
             }
             let progress = min(max(0, snapshot.position), max(0, track.duration))
-            positionWhilePaused = snapshot.state == .playing ? nil : progress
             var session = PlaybackSession(
                 id: UUID(), track: track,
                 startedAt: snapshot.observedAt.addingTimeInterval(-snapshot.position),
@@ -131,7 +132,7 @@ actor PlaybackSessionTracker {
                 eligibility: track.isScrobbleable ? .listening : .ineligible,
                 outcome: .active
             )
-            if snapshot.state == .playing { session.eligibility = eligibility(for: session) }
+            if snapshot.state == .playing { session.eligibility = eligibility(for: session) } else { session.positionWhilePaused = progress }
             active = session
             events.append(.started(session))
             // Opening Aura partway through a song can make the first snapshot
@@ -139,10 +140,7 @@ actor PlaybackSessionTracker {
             // approve that play for submission when it finishes.
             if session.eligibility == .eligible { events.append(.eligible(session)) }
         } else if var session = active {
-            if snapshot.state == .playing, let progress = positionWhilePaused {
-                positionWhilePaused = nil
-                session.accumulatedPlayTime += min(progress, max(0, snapshot.position))
-            }
+            if snapshot.state == .playing { creditPositionWhilePaused(to: &session, at: snapshot.position) }
             if lastState == .playing, snapshot.state == .playing, let lastObservedAt {
                 let wallDelta = max(0, snapshot.observedAt.timeIntervalSince(lastObservedAt))
                 let positionDelta = snapshot.position - session.lastPosition
@@ -210,6 +208,12 @@ actor PlaybackSessionTracker {
         return advance <= 5 || abs(advance - gap) <= 8
     }
 
+    private func creditPositionWhilePaused(to session: inout PlaybackSession, at position: TimeInterval) {
+        guard let progress = session.positionWhilePaused else { return }
+        session.positionWhilePaused = nil
+        session.accumulatedPlayTime += min(progress, max(0, position))
+    }
+
     private func eligibility(for session: PlaybackSession) -> ScrobbleEligibility {
         guard session.track.isScrobbleable else { return .ineligible }
         let threshold = session.scrobbleThreshold
@@ -220,7 +224,6 @@ actor PlaybackSessionTracker {
         guard var session = active else { return nil }
         session.outcome = outcome
         active = nil
-        positionWhilePaused = nil
         needsRestoreCheck = false
         finished.append(FinishedSession(session: session.withoutArtworkReference, endedAt: endedAt))
         if finished.count > Self.finishedLimit { finished.removeFirst(finished.count - Self.finishedLimit) }

@@ -89,6 +89,36 @@ struct PlayerSwitchingTests {
         #expect(await tracker.active?.accumulatedPlayTime ?? 0 < 110)
     }
 
+    /// Counts how often a song first seen paused at 150 of 200 seconds qualifies once it plays.
+    private func timesQualified(after interruption: (inout PlaybackSessionTracker) async throws -> Void) async rethrows -> Int {
+        var tracker = PlaybackSessionTracker()
+        _ = await tracker.ingest(snapshot(track("a"), 150, .paused))
+        try await interruption(&tracker)
+        var eligible = 0
+        for second in 0...5 {
+            for event in await tracker.ingest(snapshot(track("a"), 150 + Double(second), .playing, at: 20 + Double(second))) {
+                if case .eligible = event { eligible += 1 }
+            }
+        }
+        return eligible
+    }
+
+    @Test func aPausedSongKeepsItsPlaceWhenAuraRestarts() async throws {
+        let times = try await timesQualified { tracker in
+            let saved = try JSONEncoder().encode(try #require(await tracker.checkpoint()))
+            tracker = PlaybackSessionTracker()
+            await tracker.restore(try JSONDecoder().decode(PlaybackSessionTracker.Checkpoint.self, from: saved))
+        }
+        #expect(times == 1)
+    }
+
+    @Test func aPausedSongKeepsItsPlaceWhenAnotherPlaysInBetween() async {
+        let times = await timesQualified { tracker in
+            _ = await tracker.ingest(snapshot(track("b"), 0, .playing, at: 5))
+        }
+        #expect(times == 1)
+    }
+
     @Test func rewindingAPausedSongBeforePlayingItEarnsNothing() async {
         let tracker = PlaybackSessionTracker()
         _ = await tracker.ingest(snapshot(track("a"), 150, .paused))

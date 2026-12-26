@@ -4,7 +4,7 @@
 
 ### Counting plays
 
-- A song that was already paused past its halfway point when Aura opened is no longer sent to Last.fm as a play.
+- A song that was already paused past its halfway point when Aura opened is no longer sent to Last.fm as a play unless you resume it.
 - Pausing a song no longer switches Aura to another app that also has a paused song.
 - Aura stays with the app that is already playing when a second one starts.
 - One missed answer from a music app no longer ends the song or clears Now Playing.
@@ -22,7 +22,7 @@
 - The message about a damaged database no longer covers the sidebar.
 - Play times and counts are easier to read, and the Last.fm key fields in the setup guide are labelled for VoiceOver.
 - Last.fm says "Sign-in needed" instead of "Authorization expired", which also appeared before anyone had signed in.
-- Data settings say that iCloud backups include your history.
+- Data settings no longer say history never leaves this Mac, since backups include it.
 
 ## 2.0.1 - 2026-12-26
 

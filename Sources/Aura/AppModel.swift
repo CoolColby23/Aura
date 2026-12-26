@@ -571,8 +571,10 @@ final class AppModel {
                 {
                     Task { [weak self] in
                         guard let self else { return }
+                        let refusals = self.queue.accountRefusals
                         do {
                             try await self.lastFM.updateNowPlaying(session)
+                            guard refusals == self.queue.accountRefusals, self.preferences.lastFMEnabled else { return }
                             self.lastFMStatus = .connected
                             self.queue.accountWasAccepted()
                         } catch { self.updateLastFMStatus(for: error) }
@@ -782,6 +784,7 @@ final class AppModel {
         recentSessions.removeAll()
         store.settleSentPlays()
         schedulePrivacyExpiration()
+        WidgetSnapshotService.publish(latestSnapshot, isPrivate: isPrivate)
         setLastFMEnabled(preferences.lastFMEnabled)
         setDiscordEnabled(preferences.discordEnabled)
     }
@@ -1287,7 +1290,7 @@ final class AppModel {
             await notifications.notifyOnce(
                 key: "lastfm-authorization",
                 title: "Reconnect Last.fm",
-                body: "Your Last.fm authorization expired. Open Aura to reconnect.",
+                body: "Open Aura to sign in to Last.fm. Plays wait until then.",
                 section: .settings
             )
         } else {

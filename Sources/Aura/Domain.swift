@@ -117,6 +117,9 @@ struct PlaybackSession: Identifiable, Sendable, Codable, Hashable {
     var outcome: SessionOutcome
     /// Why this play will not reach Last.fm, once it is finished.
     var scrobbleNote: ScrobbleNote?
+    /// How far along the song already was when Aura first saw it, paused. That part
+    /// only counts once the song plays: it may have been sitting there for days.
+    var positionWhilePaused: TimeInterval?
 
     var duplicateKey: String {
         // A minute bucket collapses short repeat-one plays. Keep the full start
