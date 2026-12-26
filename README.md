@@ -18,6 +18,8 @@ Aura is a native macOS menu-bar app that reads current playback from Apple Music
 
 <img src="website/assets/screenshots/now-playing.webp" alt="Aura's Now Playing page, colored by the album cover, with playback controls, connection states, listening totals, and recently played covers. The music shown is made up." width="820" />
 
+_Shown: Aura 2.0.1, which is not released yet. The current download, 2.0.0, looks different._
+
 ## Download
 
 - [Download the latest stable release](https://github.com/CoolColby23/Aura/releases/latest)

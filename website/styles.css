@@ -383,6 +383,16 @@ code {
   box-shadow: var(--glow-high);
 }
 
+.shot figcaption {
+  margin-top: 20px;
+  color: var(--vapor);
+  font-size: 14px;
+}
+
+.shot figcaption .text-link {
+  font-size: inherit;
+}
+
 /* Section scaffolding */
 
 section {
@@ -764,6 +774,14 @@ section {
 
 .release-highlights li::marker {
   color: var(--lilac);
+}
+
+.release-next {
+  margin-top: 16px;
+}
+
+.release-next ul {
+  margin-bottom: 0;
 }
 
 .release-grid {
