@@ -318,6 +318,19 @@ struct TidalTests {
         }
     }
 
+    /// Seen in TIDAL 2.49: these became plays without an artist in History.
+    @Test(arguments: [nil, "", " "]) func pageNamesAreNotSongs(artist: String?) async {
+        let page = SystemNowPlaying.Reading.playing(
+            .init(
+                bundleIdentifier: "com.tidal.desktop", title: "Viral Hits - TIDAL", artist: artist, duration: 30, elapsed: 0,
+                reportedAt: Self.now, rate: 1))
+        let clock = SteppingClock(Self.now), reader = ScriptedReader([page, info()])
+        let provider = TidalPlaybackProvider(isPlayerRunning: { true }, read: { await reader.next() }, clock: clock)
+        #expect(await provider.snapshot().playback == nil)
+        clock.advance(by: 1)
+        #expect(await provider.snapshot().playback?.track?.title == "Song")
+    }
+
     @Test func otherAppsAreNotMistakenForTidal() async {
         let other = ScriptedReader([info("com.apple.Safari")])
         let provider = TidalPlaybackProvider(isPlayerRunning: { true }, read: { await other.next() })

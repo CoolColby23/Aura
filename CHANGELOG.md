@@ -1,17 +1,6 @@
 # Changelog
 
-## Unreleased
-
-### Accessibility
-
-- VoiceOver can open the songs in Recently played. Before, the buttons did nothing.
-- VoiceOver no longer calls every scrobbled play in History "selected", or reads "Album artwork unavailable" before each song.
-- Listening by hour is read as hours and listens, Year in Review by month, and Listens over time by day, week or month.
-- Quick Open says which result the arrow keys picked, and no longer reads each description twice.
-- Escape closes the menu bar panel.
-- Copy, Save and Show on Status & Support say what they act on.
-
-## 2.0.1 - Unreleased
+## 2.0.1 - 2026-12-26
 
 ### Reliability overhaul
 
@@ -83,6 +72,19 @@
 - Fill the content column consistently: Now Playing's activity log spans the row beneath the three status tiles instead of sitting in the first grid column, Status & Support's connection cards, help card, and technical details share one width, and the History summary and rhythm grids no longer stop two-thirds of the way across.
 - Stop the Now Playing hero from stretching to the full window height when a real cover is loaded; the blurred backdrop now fills the card instead of sizing it.
 - Keep the selected sidebar label legible when the window is inactive, give the Now Playing "More actions" menu the same button chrome as the transport controls, align the Settings heading with the form rows, and highlight the Quick Open row that Return will run.
+
+### Accessibility
+
+- VoiceOver can open the songs in Recently played. Before, the buttons did nothing.
+- VoiceOver no longer calls every scrobbled play in History "selected", or reads "Album artwork unavailable" before each song.
+- Listening by hour is read as hours and listens, Year in Review by month, and Listens over time by day, week or month.
+- Quick Open says which result the arrow keys picked, and no longer reads each description twice.
+- Escape closes the menu bar panel.
+- Copy, Save and Show on Status & Support say what they act on.
+
+### TIDAL
+
+- The name of a TIDAL page, such as "Viral Hits - TIDAL", is no longer recorded as a song while music loads.
 
 ## 2.0.0 - 2026-09-07
 
