@@ -36,9 +36,11 @@ private struct AuraButtonModifier: ViewModifier {
                 content.buttonStyle(.borderedProminent).tint(theme.fillUnderWhite)
             }
         } else if #available(macOS 26, *) {
-            content.buttonStyle(.glass)
+            // Glass takes on an inherited tint in the active window, which would
+            // fill every plain button with the accent under a white label.
+            content.buttonStyle(.glass).tint(nil as Color?)
         } else {
-            content.buttonStyle(.bordered)
+            content.buttonStyle(.bordered).tint(nil as Color?)
         }
     }
 }

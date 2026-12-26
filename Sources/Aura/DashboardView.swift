@@ -190,7 +190,7 @@ struct SidebarPrivacyBar: View {
     var body: some View {
         HStack(spacing: BrandSpacing.sm) {
             ModuleToggleCircle(
-                symbol: model.isPrivate ? "eye.slash.fill" : "eye.slash",
+                symbol: model.isPrivate ? "eye.slash.fill" : "eye",
                 isOn: model.isPrivate,
                 tint: BrandColors.warning
             ) {

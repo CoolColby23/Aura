@@ -16,6 +16,8 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 
 Aura is a native macOS menu-bar app that reads current playback from Apple Music, Spotify, YouTube Music through YTMDesktop, or TIDAL, publishes optional Discord Rich Presence, and scrobbles qualified listens to Last.fm. It runs locally, starts private, and requires no Aura account or backend.
 
+<img src="website/assets/screenshots/now-playing.webp" alt="Aura's Now Playing page, colored by the album cover, with playback controls, connection states, listening totals, and recently played covers. The music shown is made up." width="820" />
+
 ## Download
 
 - [Download the latest stable release](https://github.com/CoolColby23/Aura/releases/latest)

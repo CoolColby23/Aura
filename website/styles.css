@@ -378,8 +378,8 @@ code {
   display: block;
   width: 100%;
   height: auto;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--hairline);
+  /* Follows the corners of the captured window at any size. */
+  border-radius: 2.1% / 2.9%;
   box-shadow: var(--glow-high);
 }
 
@@ -549,9 +549,15 @@ section {
   display: block;
   width: min(300px, 80%);
   height: auto;
-  margin: auto auto -60px;
-  border-radius: var(--radius-md);
+  /* Cropped just above the panel's last buttons and set flush with the tile's
+     bottom edge, so the cut never lands on text at any width. */
+  aspect-ratio: 680 / 912;
+  object-fit: cover;
+  object-position: top;
+  margin: auto auto -28px;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
   border: 1px solid var(--hairline);
+  border-bottom: 0;
   box-shadow: var(--glow-high);
 }
 
@@ -801,6 +807,11 @@ section {
   flex-direction: column;
   align-items: center;
   text-align: center;
+}
+
+.cta .requirement {
+  margin-top: 16px;
+  font-size: 13px;
 }
 
 .halo-cta {
