@@ -54,8 +54,7 @@ struct CommandPaletteView: View {
                         } else {
                             ForEach(groups(results), id: \.name) { group in
                                 Text(group.name)
-                                    .auraEyebrow()
-                                    .foregroundStyle(.tertiary)
+                                    .auraLabel()
                                     .padding(.horizontal, BrandSpacing.sm)
                                     .padding(.top, BrandSpacing.sm)
                                     .padding(.bottom, 2)
@@ -97,8 +96,7 @@ struct CommandPaletteView: View {
                 SymbolTile(
                     symbol: command.symbol,
                     tint: selected ? theme.primaryColor : BrandColors.neutral,
-                    size: BrandMetrics.tileMedium,
-                    filled: selected
+                    size: BrandMetrics.tileMedium
                 )
                 VStack(alignment: .leading, spacing: 1) {
                     Text(command.title)

@@ -117,7 +117,7 @@ struct QueueView: View {
             } else {
                 RowGroup {
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, record in
-                        if index > 0 { RowDivider(inset: BrandMetrics.tileMedium + BrandMetrics.cardContentSpacing) }
+                        if index > 0 { RowDivider(inset: BrandMetrics.rowArtwork + BrandMetrics.cardContentSpacing) }
                         QueueRow(
                             record: record,
                             showsInlineError: record.state != .permanentlyFailed || record.lastError != sharedError
@@ -130,28 +130,7 @@ struct QueueView: View {
                 .accessibilityIdentifier("queue.list")
             }
         }
-        .searchable(text: $searchText, prompt: "Search title, artist, or album")
-        .toolbar {
-            ToolbarItemGroup {
-                Picker("Show", selection: $filter) {
-                    ForEach(QueueFilter.allCases) { option in
-                        Text(option.rawValue).tag(option)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(queued.isEmpty)
-                Menu("More", systemImage: "ellipsis") {
-                    Button("Retry All Now", systemImage: "arrow.clockwise") { confirmingRetryAll = true }
-                        .disabled(queued.isEmpty)
-                    Divider()
-                    Button("Remove All That Need Attention…", systemImage: "trash", role: .destructive) {
-                        confirmingRemoveBlocked = true
-                    }
-                    .disabled(blocked == 0)
-                }
-                .menuIndicator(.hidden)
-            }
-        }
+        .modifier(QueueTools(isShown: !queued.isEmpty, searchText: $searchText, filter: $filter, hasBlocked: blocked > 0) { confirmingRemoveBlocked = true })
         .confirmationDialog(
             "Retry every pending play now?",
             isPresented: $confirmingRetryAll,
@@ -272,6 +251,37 @@ struct QueueView: View {
     }
 }
 
+/// Search and filters, only while there is something to search.
+private struct QueueTools: ViewModifier {
+    let isShown: Bool
+    @Binding var searchText: String
+    @Binding var filter: QueueFilter
+    let hasBlocked: Bool
+    let removeBlocked: () -> Void
+
+    func body(content: Content) -> some View {
+        if isShown {
+            content
+                .searchable(text: $searchText, prompt: "Search title, artist, or album")
+                .toolbar {
+                    ToolbarItemGroup {
+                        Picker("Show", selection: $filter) {
+                            ForEach(QueueFilter.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        Menu("More", systemImage: "ellipsis") {
+                            Button("Remove All That Need Attention…", systemImage: "trash", role: .destructive, action: removeBlocked)
+                                .disabled(!hasBlocked)
+                        }
+                        .menuIndicator(.hidden)
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 private struct QueueRemoval: Identifiable {
     let id: UUID
     let title: String
@@ -281,12 +291,10 @@ private struct QueueRow<Actions: View>: View {
     let record: ScrobbleRecord
     let showsInlineError: Bool
     @ViewBuilder let actions: () -> Actions
-    @Environment(\.appTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: BrandMetrics.cardContentSpacing) {
-            SymbolTile(symbol: symbol, tint: tint, size: BrandMetrics.tileMedium)
+            QueuedCover(record: record)
             VStack(alignment: .leading, spacing: 1) {
                 Text(record.title)
                     .font(.callout.weight(.semibold))
@@ -306,14 +314,17 @@ private struct QueueRow<Actions: View>: View {
             }
             Spacer(minLength: BrandMetrics.cardContentSpacing)
             VStack(alignment: .trailing, spacing: BrandSpacing.xs) {
-                StatusPill(title: record.stateRaw.queueDisplayName, tint: tint)
+                Label(record.stateRaw.queueDisplayName, systemImage: symbol)
+                    .font(.callout)
+                    .foregroundStyle(tint)
                 Text(timingDetail)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.tertiary)
             }
             .frame(width: BrandMetrics.rowTrailingColumn, alignment: .trailing)
             Menu("Actions", systemImage: "ellipsis.circle", content: actions)
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .labelStyle(.iconOnly)
                 .fixedSize()
@@ -342,11 +353,27 @@ private struct QueueRow<Actions: View>: View {
 
     private var tint: Color {
         switch record.state {
-        case .pending: theme.readablePrimary(for: colorScheme)
+        case .pending: BrandColors.neutral
         case .retrying: BrandColors.warning
         case .permanentlyFailed: BrandColors.error
         case .submitted: BrandColors.success
         }
+    }
+}
+
+/// The queue keeps no artwork, so the cover comes from the same play in History.
+private struct QueuedCover: View {
+    @Query private var plays: [ActivityRecord]
+
+    init(record: ScrobbleRecord) {
+        let startedAt = record.startedAt, title = record.title
+        var descriptor = FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.startedAt == startedAt && $0.title == title })
+        descriptor.fetchLimit = 1
+        _plays = Query(descriptor)
+    }
+
+    var body: some View {
+        CoverOf(plays: plays, size: BrandMetrics.rowArtwork) { _ in true }
     }
 }
 

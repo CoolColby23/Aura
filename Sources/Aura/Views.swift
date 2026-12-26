@@ -37,9 +37,10 @@ struct ArtworkView: View {
         self.isPlaying = isPlaying
     }
 
-    /// Artwork corners scale with the cover so a 40-point thumbnail and the
-    /// stage artwork read as the same shape.
+    /// Corners grow with the cover up to a point. Past that, rounding starts to
+    /// cut into the artwork instead of softening it.
     static let cornerRatio: CGFloat = 0.12
+    static func cornerRadius(for size: CGFloat) -> CGFloat { min(size * cornerRatio, 14) }
 
     var body: some View {
         Group {
@@ -64,9 +65,9 @@ struct ArtworkView: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(.rect(cornerRadius: size * Self.cornerRatio, style: .continuous))
+        .clipShape(.rect(cornerRadius: Self.cornerRadius(for: size), style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: size * Self.cornerRatio, style: .continuous)
+            RoundedRectangle(cornerRadius: Self.cornerRadius(for: size), style: .continuous)
                 .strokeBorder(BrandColors.hairline, lineWidth: 1)
         }
         .accessibilityLabel(accessibilityDescription ?? (image == nil && data == nil ? "Album artwork unavailable" : "Album artwork"))

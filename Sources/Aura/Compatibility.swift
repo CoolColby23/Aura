@@ -1,36 +1,14 @@
 import SwiftUI
 
-/// How a surface separates itself from the canvas behind it.
-///
-/// Content never uses Liquid Glass — glass belongs to the controls and
-/// navigation that float above content. A surface is a quiet fill one step
-/// lighter than the canvas; only `raised` adds the brand's tinted glow.
-enum AuraSurfaceStyle {
-    /// A group of rows, a chart, a settings block. The default.
-    case plain
-    /// The one surface on a page that should draw the eye. Adds a tinted glow.
-    case raised
-    /// A block nested inside another surface, or a callout on the canvas. A
-    /// faint tint, no edge.
-    case inset
-}
-
 extension View {
-    func auraSurface(_ style: AuraSurfaceStyle = .plain, radius: CGFloat = BrandRadius.md) -> some View {
-        modifier(AuraSurfaceModifier(style: style, radius: radius))
+    /// The one surface: a soft fill that lets the page's color through. It has no
+    /// outline and no glow, so covers stay the brightest thing on a page.
+    func auraSurface(radius: CGFloat = BrandRadius.md) -> some View {
+        background(.primary.opacity(0.06), in: .rect(cornerRadius: radius, style: .continuous))
     }
 
-    @ViewBuilder
     func auraButton(prominent: Bool = false) -> some View {
-        if #available(macOS 26, *) {
-            if prominent {
-                buttonStyle(.glassProminent)
-            } else {
-                buttonStyle(.glass)
-            }
-        } else {
-            if prominent { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered) }
-        }
+        modifier(AuraButtonModifier(prominent: prominent))
     }
 
     /// The page canvas: the theme's canvas color, lit softly from the top
@@ -39,38 +17,30 @@ extension View {
         modifier(AuraPanelBackground())
     }
 
-    /// Applies the brand's tracked all-caps label treatment.
-    func auraEyebrow() -> some View {
-        font(BrandTypography.eyebrow)
-            .tracking(1.05)
-            .textCase(.uppercase)
+    /// The small label above a value.
+    func auraLabel() -> some View {
+        font(BrandTypography.label)
+            .foregroundStyle(.secondary)
     }
 }
 
-private struct AuraSurfaceModifier: ViewModifier {
-    let style: AuraSurfaceStyle
-    let radius: CGFloat
-    @Environment(\.colorScheme) private var colorScheme
+private struct AuraButtonModifier: ViewModifier {
+    let prominent: Bool
     @Environment(\.appTheme) private var theme
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        switch style {
-        case .inset:
-            content.background(theme.primaryColor.opacity(colorScheme == .dark ? 0.08 : 0.045), in: shape)
-        case .plain, .raised:
-            let glow = BrandElevation.low.color(tint: theme.primaryColor, scheme: colorScheme)
-            content
-                .background {
-                    shape
-                        .fill(theme.surface(for: colorScheme, elevated: true))
-                        .overlay { shape.strokeBorder(BrandColors.hairline, lineWidth: 1) }
-                        .shadow(
-                            color: style == .raised ? glow : .clear,
-                            radius: BrandElevation.low.radius,
-                            y: BrandElevation.low.y
-                        )
-                }
+        if prominent {
+            if #available(macOS 26, *) {
+                content.buttonStyle(.glassProminent).tint(theme.fillUnderWhite)
+            } else {
+                content.buttonStyle(.borderedProminent).tint(theme.fillUnderWhite)
+            }
+        } else if #available(macOS 26, *) {
+            // Glass takes on an inherited tint in the active window, which would
+            // fill every plain button with the accent under a white label.
+            content.buttonStyle(.glass).tint(nil as Color?)
+        } else {
+            content.buttonStyle(.bordered).tint(nil as Color?)
         }
     }
 }

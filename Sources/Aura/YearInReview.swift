@@ -81,15 +81,17 @@ struct YearInReview: Equatable {
 
 struct YearInReviewView: View {
     let year: Int
+    let onLoad: (NSImage?) -> Void
     @Query private var records: [ActivityRecord]
     @Environment(AppModel.self) private var model
     @Environment(\.appTheme) private var theme
 
-    init(year: Int) {
+    init(year: Int, onLoad: @escaping (NSImage?) -> Void) {
         self.year = year
+        self.onLoad = onLoad
         let bounds = HistoryRange.year(year).bounds()
         let start = bounds.start ?? .distantPast, end = bounds.end ?? .distantFuture
-        _records = Query(filter: #Predicate { $0.startedAt >= start && $0.startedAt < end })
+        _records = Query(filter: #Predicate { $0.startedAt >= start && $0.startedAt < end }, sort: \.startedAt, order: .reverse)
     }
 
     var body: some View {
@@ -100,15 +102,21 @@ struct YearInReviewView: View {
                 message: "Your year in review fills in as you listen.")
         } else {
             VStack(alignment: .leading, spacing: BrandMetrics.sectionSpacing) {
+                TopArtists(artists: review.topArtists, plays: records, onLoad: onLoad)
                 summary(review)
                 ChartSurface(title: "Month by month", caption: "Listens") { monthsChart(review) }
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 260), spacing: BrandMetrics.gridSpacing, alignment: .top)],
+                    columns: [GridItem(.adaptive(minimum: 340), spacing: BrandMetrics.gridSpacing, alignment: .top)],
                     alignment: .leading, spacing: BrandMetrics.gridSpacing
                 ) {
-                    ChartSurface(title: "Top artists") { RankedList(items: review.topArtists) }
-                    ChartSurface(title: "Top songs") { RankedList(items: review.topSongs) }
-                    if !review.topAlbums.isEmpty { ChartSurface(title: "Top albums") { RankedList(items: review.topAlbums) } }
+                    ChartSurface(title: "Top songs") {
+                        RankedList(items: review.topSongs, plays: records) { $0.title == $1.name && $0.artist == $1.detail }
+                    }
+                    if !review.topAlbums.isEmpty {
+                        ChartSurface(title: "Top albums") {
+                            RankedList(items: review.topAlbums, plays: records) { $0.album == $1.name && $0.artist == $1.detail }
+                        }
+                    }
                 }
                 if let note = coverageNote(review) {
                     Text(note).font(.caption).foregroundStyle(.secondary)
@@ -147,7 +155,7 @@ struct YearInReviewView: View {
         }
         .padding(BrandMetrics.cardPaddingSpacious)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .auraSurface(.raised)
+        .auraSurface()
     }
 
     private func monthsChart(_ review: YearInReview) -> some View {

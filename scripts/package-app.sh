@@ -4,8 +4,14 @@ set -euo pipefail
 ROOT="${0:A:h:h}"
 cd "$ROOT"
 "$ROOT/scripts/sync-brand-assets.sh"
-swift build -c release
-BIN_DIR="$(swift build -c release --show-bin-path)"
+# Some toolchains record the deployment target as the SDK. macOS then draws the
+# app in the style of that older system, so state the SDK that is really used.
+LINK_PLATFORM=(
+  -Xlinker -platform_version -Xlinker macos -Xlinker 15.0
+  -Xlinker "$(xcrun --sdk macosx --show-sdk-version)"
+)
+swift build -c release "${LINK_PLATFORM[@]}"
+BIN_DIR="$(swift build -c release "${LINK_PLATFORM[@]}" --show-bin-path)"
 
 VERSION="${AURA_VERSION:-$(<"$ROOT/VERSION")}"
 BUILD_NUMBER="${AURA_BUILD_NUMBER:-1}"

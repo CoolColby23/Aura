@@ -1,14 +1,6 @@
 import SwiftData
 import SwiftUI
 
-/// Everything the dashboard sidebar can select. Settings categories sit in the
-/// same list as the pages, the way System Settings does it, so there is never a
-/// second sidebar nested inside the first.
-enum SidebarDestination: Hashable {
-    case section(DashboardSection)
-    case settings(SettingsCategory)
-}
-
 struct DashboardView: View {
     @Environment(AppModel.self) private var model
 
@@ -16,7 +8,7 @@ struct DashboardView: View {
         @Bindable var model = model
         NavigationSplitView {
             DashboardSidebar()
-                .navigationSplitViewColumnWidth(min: 214, ideal: 236, max: 300)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 216, max: 280)
         } detail: {
             detail
                 .toolbar(removing: .title)
@@ -69,7 +61,6 @@ private struct DashboardSidebar: View {
     @Environment(AppModel.self) private var model
     @Environment(\.appTheme) private var theme
     @Query(filter: #Predicate<ScrobbleRecord> { $0.stateRaw != "submitted" }) private var pendingRecords: [ScrobbleRecord]
-    @State private var settingsExpanded = true
 
     var body: some View {
         // The header and Private Mode control sit beside the list, not over it, so
@@ -84,67 +75,66 @@ private struct DashboardSidebar: View {
                 .padding(.horizontal, BrandSpacing.sm)
                 .padding(.vertical, BrandSpacing.sm)
         }
-        .onChange(of: model.selectedSection) { _, section in
-            if section == .settings { settingsExpanded = true }
-        }
     }
 
+    /// Drawn here rather than with a sidebar list, whose selection takes the system
+    /// accent color and fights with the cover beside it.
     private var navigationList: some View {
-        List(selection: selection) {
-            Section("Listen") {
-                ForEach(visibleSections([.nowPlaying, .history])) { section in
-                    row(for: section)
-                }
-            }
-            if !visibleSections([.queue, .diagnostics]).isEmpty {
-                Section("Manage") {
-                    ForEach(visibleSections([.queue, .diagnostics])) { section in
-                        row(for: section)
-                    }
-                }
-            }
-            Section("Settings", isExpanded: $settingsExpanded) {
-                ForEach(SettingsCategory.allCases) { category in
-                    Label(category.rawValue, systemImage: category.symbol)
-                        .tag(SidebarDestination.settings(category))
-                        .accessibilityIdentifier("settings.category.\(category.id)")
-                }
+        let sections = visibleSections([.nowPlaying, .history, .queue, .diagnostics, .settings])
+        return VStack(spacing: 2) {
+            ForEach(sections) { row(for: $0) }
+        }
+        .padding(.horizontal, BrandSpacing.sm)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .focusable(interactions: .activate)
+        .onMoveCommand { direction in
+            guard let index = sections.firstIndex(of: model.selectedSection) else { return }
+            switch direction {
+            case .up where index > 0: model.navigate(to: sections[index - 1])
+            case .down where index < sections.count - 1: model.navigate(to: sections[index + 1])
+            default: break
             }
         }
-        .listStyle(.sidebar)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sidebar")
         .accessibilityIdentifier("dashboard.navigation")
     }
 
     private func row(for section: DashboardSection) -> some View {
-        Label(section.title, systemImage: section.symbol)
-            .badge(section == .queue ? pendingRecords.count : 0)
-            .tag(SidebarDestination.section(section))
-            .accessibilityIdentifier("dashboard.section.\(section.id.rawValue)")
-            .contextMenu {
-                if section.canBeHidden {
-                    Button("Hide from Sidebar", systemImage: "eye.slash") {
-                        model.preferences.toggleDashboardSection(section)
-                        if model.selectedSection == section { model.navigate(to: .nowPlaying) }
-                    }
+        let isSelected = model.selectedSection == section
+        return Button {
+            model.navigate(to: section)
+        } label: {
+            HStack(spacing: BrandSpacing.sm) {
+                Image(systemName: section.symbol)
+                    .frame(width: 22)
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                Text(section.title)
+                Spacer(minLength: 0)
+                if section == .queue, !pendingRecords.isEmpty {
+                    Text(pendingRecords.count.formatted())
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
             }
-    }
-
-    private var selection: Binding<SidebarDestination?> {
-        Binding(
-            get: {
-                model.selectedSection == .settings
-                    ? .settings(model.selectedSettingsCategory)
-                    : .section(model.selectedSection)
-            },
-            set: { destination in
-                switch destination {
-                case .section(let section): model.navigate(to: section)
-                case .settings(let category): model.openSettings(category)
-                case nil: break
+            .fontWeight(isSelected ? .semibold : .regular)
+            .lineLimit(1)
+            .padding(.horizontal, BrandSpacing.sm)
+            .padding(.vertical, 7)
+            .background(.primary.opacity(isSelected ? 0.12 : 0), in: .rect(cornerRadius: BrandRadius.xs, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("dashboard.section.\(section.id.rawValue)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .contextMenu {
+            if section.canBeHidden {
+                Button("Hide from Sidebar", systemImage: "eye.slash") {
+                    model.preferences.toggleDashboardSection(section)
+                    if model.selectedSection == section { model.navigate(to: .nowPlaying) }
                 }
             }
-        )
+        }
     }
 
     private func visibleSections(_ sections: [DashboardSection]) -> [DashboardSection] {
@@ -200,7 +190,7 @@ struct SidebarPrivacyBar: View {
     var body: some View {
         HStack(spacing: BrandSpacing.sm) {
             ModuleToggleCircle(
-                symbol: model.isPrivate ? "eye.slash.fill" : "eye.slash",
+                symbol: model.isPrivate ? "eye.slash.fill" : "eye",
                 isOn: model.isPrivate,
                 tint: BrandColors.warning
             ) {
@@ -225,7 +215,8 @@ struct SidebarPrivacyBar: View {
                 } label: {
                     Image(systemName: "clock")
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .foregroundStyle(.secondary)
@@ -234,7 +225,7 @@ struct SidebarPrivacyBar: View {
             }
         }
         .padding(BrandSpacing.sm)
-        .auraSurface(.inset, radius: BrandRadius.md)
+        .auraSurface(radius: BrandRadius.md)
         .accessibilityElement(children: .contain)
     }
 

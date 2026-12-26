@@ -260,8 +260,7 @@ private struct DiscordStatusPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrandSpacing.sm) {
             Text("\(activity) \(activityName)")
-                .auraEyebrow()
-                .foregroundStyle(.secondary)
+                .auraLabel()
                 .lineLimit(1)
             HStack(spacing: BrandMetrics.cardContentSpacing) {
                 ZStack(alignment: .bottomTrailing) {
@@ -301,7 +300,7 @@ private struct DiscordStatusPreview: View {
         }
         .padding(BrandMetrics.cardPaddingCompact)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .auraSurface(.inset, radius: BrandRadius.sm)
+        .auraSurface(radius: BrandRadius.sm)
         .padding(.vertical, BrandSpacing.xs)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("discord.preview")

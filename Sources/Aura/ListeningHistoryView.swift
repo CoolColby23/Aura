@@ -12,8 +12,6 @@ struct ListeningHistoryView: View {
 
 private struct ListeningHistoryContent: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.appTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
     /// The chosen range and the one before it, which comparisons need. History
     /// has no size limit, so only "All Time" loads all of it.
@@ -28,6 +26,8 @@ private struct ListeningHistoryContent: View {
     @State private var showingClearConfirmation = false
     @State private var exportDocument: HistoryCSVDocument?
     @State private var showingExporter = false
+    /// The cover of the most played artist, which lights the page.
+    @State private var leadCover: NSImage?
 
     init(range: Binding<HistoryRange>) {
         _range = range
@@ -75,7 +75,7 @@ private struct ListeningHistoryContent: View {
                     case .insights:
                         insights
                     case .review:
-                        YearInReviewView(year: reviewYear)
+                        YearInReviewView(year: reviewYear) { leadCover = $0 }
                     case .activity:
                         if includeLastFMInActivity { lastFMRemoteSection }
                         historyList
@@ -85,6 +85,7 @@ private struct ListeningHistoryContent: View {
                 }
             }
         }
+        .modifier(CoverLitPage(cover: leadCover))
         .searchable(text: $searchText, prompt: "Search title, artist, or album")
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -132,6 +133,11 @@ private struct ListeningHistoryContent: View {
             defaultFilename: "Aura-Local-History"
         ) { _ in exportDocument = nil }
         .task(id: records.last?.id) { loadYears() }
+        .task(id: "\(range)\(tab == .review)") {
+            // Year in Review covers other dates, so it brings its own cover.
+            guard tab != .review, let artist = summary.topArtists.first?.artist else { return }
+            leadCover = CoverOf.play(in: periodAndSearchRecords) { $0.artist == artist }?.artworkData.flatMap(NSImage.init(data:))
+        }
         .task(id: tab == .lastFM || includeLastFMInActivity) {
             if tab == .lastFM || includeLastFMInActivity {
                 await model.refreshLastFMRemoteHistory()
@@ -216,6 +222,8 @@ private struct ListeningHistoryContent: View {
         let summary = self.summary
         let timeline = ListeningTimeline(
             dates: periodAndSearchRecords.filter(\.countsAsListen).map(\.startedAt), bounds: range.bounds())
+        TopArtists(artists: summary.topArtists.map { RankedListen(name: $0.artist, detail: nil, plays: $0.plays) }, plays: periodAndSearchRecords)
+
         StatBand(
             items: [
                 .init(
@@ -238,50 +246,33 @@ private struct ListeningHistoryContent: View {
             footnote: periodComparisonDetail(insights)
         )
 
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 340), spacing: BrandMetrics.gridSpacing, alignment: .top)],
-            alignment: .leading,
-            spacing: BrandMetrics.gridSpacing
-        ) {
-            timelineChart(timeline)
-            ChartSurface(title: "Top artists", caption: "By listens") {
-                if summary.topArtists.isEmpty {
-                    Text("No played tracks in this period.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 180, alignment: .center)
-                } else {
-                    RankedList(
-                        items: summary.topArtists.map { RankedListen(name: $0.artist, detail: nil, plays: $0.plays) },
-                        showsBars: true
-                    )
-                }
-            }
-        }
+        timelineChart(timeline)
 
         if case .period = range { weeklyRecap }
     }
 
     private func timelineChart(_ timeline: ListeningTimeline) -> some View {
         ChartSurface(title: "Listens over time", caption: timeline.unitName) {
-            Chart(timeline.bars) { bar in
-                BarMark(x: .value("Date", bar.start, unit: timeline.unit), y: .value("Listens", bar.plays), width: .ratio(0.6))
-                    .foregroundStyle(theme.primaryColor.gradient)
-                    .clipShape(.rect(cornerRadius: 4, style: .continuous))
-            }
-            .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: min(timeline.bars.count, 7))) { _ in
-                    AxisValueLabel(format: timeline.labelFormat)
+            PageAccent { accent in
+                Chart(timeline.bars) { bar in
+                    BarMark(x: .value("Date", bar.start, unit: timeline.unit), y: .value("Listens", bar.plays), width: .ratio(0.6))
+                        .foregroundStyle(accent.gradient)
+                        .clipShape(.rect(cornerRadius: 4, style: .continuous))
                 }
-            }
-            .chartYAxis {
-                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
-                    AxisGridLine().foregroundStyle(BrandColors.hairline)
-                    AxisValueLabel()
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: min(timeline.bars.count, 7))) { _ in
+                        AxisValueLabel(format: timeline.labelFormat)
+                    }
                 }
+                .chartYAxis {
+                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
+                        AxisGridLine().foregroundStyle(BrandColors.hairline)
+                        AxisValueLabel()
+                    }
+                }
+                .frame(height: 180)
+                .accessibilityLabel("Listens over time, \(timeline.unitName.lowercased()), using the active filters")
             }
-            .frame(height: 180)
-            .accessibilityLabel("Listens over time, \(timeline.unitName.lowercased()), using the active filters")
         }
     }
 
@@ -319,7 +310,7 @@ private struct ListeningHistoryContent: View {
             }
             .padding(BrandMetrics.cardPaddingSpacious)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .auraSurface(.raised)
+            .auraSurface()
             .accessibilityElement(children: .contain)
         }
     }
@@ -355,41 +346,43 @@ private struct ListeningHistoryContent: View {
 
     @ViewBuilder
     private func insightCards(_ insights: ExtendedListeningInsights) -> some View {
-        ChartSurface(title: "Top tracks") {
+        ChartSurface(title: "Top songs") {
             if insights.topTracks.isEmpty {
                 emptyInsight
             } else {
-                RankedList(items: insights.topTracks)
+                RankedList(items: insights.topTracks, plays: periodAndSearchRecords) { $0.title == $1.name && $0.artist == $1.detail }
             }
         }
         ChartSurface(title: "Top albums") {
             if insights.topAlbums.isEmpty {
                 emptyInsight
             } else {
-                RankedList(items: insights.topAlbums)
+                RankedList(items: insights.topAlbums, plays: periodAndSearchRecords) { $0.album == $1.name && $0.artist == $1.detail }
             }
         }
         ChartSurface(title: "Listening by hour", caption: peakHourCaption(insights)) {
-            Chart(insights.hourlyCounts) { item in
-                BarMark(x: .value("Hour", item.hour), y: .value("Listens", item.plays))
-                    .foregroundStyle(theme.primaryColor.gradient)
-                    .clipShape(.rect(cornerRadius: 3, style: .continuous))
-            }
-            .chartXAxis {
-                AxisMarks(values: [0, 6, 12, 18, 23]) { value in
-                    AxisValueLabel {
-                        if let hour = value.as(Int.self) { Text(hourLabel(hour)) }
+            PageAccent { accent in
+                Chart(insights.hourlyCounts) { item in
+                    BarMark(x: .value("Hour", item.hour), y: .value("Listens", item.plays))
+                        .foregroundStyle(accent.gradient)
+                        .clipShape(.rect(cornerRadius: 3, style: .continuous))
+                }
+                .chartXAxis {
+                    AxisMarks(values: [0, 6, 12, 18, 23]) { value in
+                        AxisValueLabel {
+                            if let hour = value.as(Int.self) { Text(hourLabel(hour)) }
+                        }
                     }
                 }
-            }
-            .chartYAxis {
-                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
-                    AxisGridLine().foregroundStyle(BrandColors.hairline)
-                    AxisValueLabel()
+                .chartYAxis {
+                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
+                        AxisGridLine().foregroundStyle(BrandColors.hairline)
+                        AxisValueLabel()
+                    }
                 }
+                .frame(height: 150)
+                .accessibilityLabel(hourlyAccessibilitySummary(insights))
             }
-            .frame(height: 150)
-            .accessibilityLabel(hourlyAccessibilitySummary(insights))
         }
         ChartSurface(title: "Music apps") {
             if insights.platformCounts.isEmpty {
@@ -677,7 +670,16 @@ private enum HistoryTab: String, CaseIterable, Identifiable {
 
 // MARK: - Components
 
-/// The headline numbers for a period, set as one band rather than four boxes.
+/// Reads the page's accent where it is drawn. The page itself sets that color, so
+/// it cannot read it from its own environment.
+private struct PageAccent<Content: View>: View {
+    @ViewBuilder let content: (Color) -> Content
+    @Environment(\.appTheme) private var theme
+
+    var body: some View { content(theme.primaryColor) }
+}
+
+/// The headline numbers for a period, set straight on the page.
 private struct StatBand: View {
     struct Delta {
         let value: Int
@@ -695,18 +697,12 @@ private struct StatBand: View {
     let footnote: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: BrandSpacing.md) {
+        VStack(alignment: .leading, spacing: BrandSpacing.sm) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 {
-                            Rectangle().fill(BrandColors.hairline).frame(width: 1, height: 56)
-                        }
-                        StatBlock(item: item)
-                            .padding(.horizontal, BrandSpacing.lg)
-                    }
+                HStack(alignment: .top, spacing: BrandSpacing.xxl) {
+                    ForEach(items) { StatBlock(item: $0) }
                 }
-                Grid(alignment: .leading, horizontalSpacing: BrandSpacing.lg, verticalSpacing: BrandSpacing.lg) {
+                Grid(alignment: .leading, horizontalSpacing: BrandSpacing.xxl, verticalSpacing: BrandSpacing.md) {
                     GridRow {
                         ForEach(items.prefix(2)) { StatBlock(item: $0) }
                     }
@@ -714,16 +710,12 @@ private struct StatBand: View {
                         ForEach(items.dropFirst(2)) { StatBlock(item: $0) }
                     }
                 }
-                .padding(.horizontal, BrandSpacing.lg)
             }
             Text(footnote)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, BrandSpacing.lg)
         }
-        .padding(.vertical, BrandSpacing.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .auraSurface(.raised, radius: BrandRadius.lg)
     }
 }
 
@@ -733,11 +725,10 @@ private struct StatBlock: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: BrandSpacing.xs) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
                 Text(item.label)
-                    .auraEyebrow()
-                    .foregroundStyle(.secondary)
+                    .auraLabel()
                     .fixedSize()
                 if item.help != nil {
                     Image(systemName: "info.circle")
@@ -760,7 +751,6 @@ private struct StatBlock: View {
             }
             .font(.caption.weight(.semibold).monospacedDigit())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .help(item.help ?? "")
         .accessibilityElement(children: .combine)
         .accessibilityHint(item.help ?? "")
@@ -801,45 +791,101 @@ struct ChartSurface<Content: View>: View {
     }
 }
 
+/// A ranking with the covers of what was played.
 struct RankedList: View {
     let items: [RankedListen]
-    var showsBars = false
-    @Environment(\.appTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
+    /// Where covers come from, and how a play belongs to an item.
+    let plays: [ActivityRecord]
+    let matches: (ActivityRecord, RankedListen) -> Bool
 
     var body: some View {
-        let top = Double(max(items.first?.plays ?? 1, 1))
         VStack(alignment: .leading, spacing: BrandSpacing.sm) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                HStack(alignment: .center, spacing: BrandSpacing.sm) {
-                    Text("\(index + 1)")
-                        .font(.callout.weight(.bold).monospacedDigit())
-                        .foregroundStyle(index == 0 ? theme.readablePrimary(for: colorScheme) : Color.secondary)
-                        .frame(width: 22, alignment: .leading)
-                    VStack(alignment: .leading, spacing: showsBars ? BrandSpacing.xs : 1) {
-                        Text(item.name)
-                            .font(.callout.weight(.medium))
-                            .lineLimit(1)
+            ForEach(items) { item in
+                HStack(spacing: BrandMetrics.cardContentSpacing) {
+                    CoverOf(plays: plays, size: BrandMetrics.rowArtwork) { matches($0, item) }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.name).font(.callout.weight(.semibold))
                         if let detail = item.detail {
-                            Text(detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        if showsBars {
-                            AuraProgressBar(
-                                value: Double(item.plays), total: top, height: 4,
-                                tint: index == 0 ? theme.primaryColor : BrandColors.neutral.opacity(0.6))
+                            Text(detail).font(.callout).foregroundStyle(.secondary)
                         }
                     }
+                    .lineLimit(1)
                     Spacer(minLength: BrandSpacing.sm)
                     Text(item.plays.formatted())
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        .accessibilityLabel("\(item.plays.formatted()) listens")
                 }
                 .accessibilityElement(children: .combine)
             }
         }
+    }
+}
+
+/// The cover of the newest matching play that has one.
+struct CoverOf: View {
+    let plays: [ActivityRecord]
+    let size: CGFloat
+    var onLoad: (NSImage?) -> Void = { _ in }
+    let matches: (ActivityRecord) -> Bool
+
+    var body: some View {
+        if let play = Self.play(in: plays, where: matches) {
+            StoredCover(play: play, size: size, onLoad: onLoad)
+        } else {
+            ArtworkView(image: nil, size: size)
+        }
+    }
+
+    /// Reading artwork loads it from disk, so this gives up after a few plays.
+    static func play(in plays: [ActivityRecord], where matches: (ActivityRecord) -> Bool) -> ActivityRecord? {
+        plays.lazy.filter(matches).prefix(4).first { $0.artworkData != nil }
+    }
+}
+
+/// Opens a listening page: the most played artist, large, and the next few beside.
+struct TopArtists: View {
+    let artists: [RankedListen]
+    let plays: [ActivityRecord]
+    var onLoad: (NSImage?) -> Void = { _ in }
+
+    var body: some View {
+        if let first = artists.first {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: BrandSpacing.xxl) {
+                    lead(first, size: 200).frame(minWidth: 400, idealWidth: 400, maxWidth: .infinity, alignment: .leading)
+                    if artists.count > 1 { rest.frame(width: 280) }
+                }
+                VStack(alignment: .leading, spacing: BrandSpacing.lg) {
+                    lead(first, size: 128)
+                    rest
+                }
+            }
+            .padding(.bottom, BrandSpacing.sm)
+        }
+    }
+
+    private func lead(_ artist: RankedListen, size: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: BrandSpacing.lg) {
+            CoverOf(plays: plays, size: size, onLoad: onLoad) { $0.artist == artist.name }
+                .id(artist.name)
+                .shadow(color: .black.opacity(0.3), radius: 22, y: 12)
+            VStack(alignment: .leading, spacing: BrandSpacing.xs) {
+                Text("Most played artist").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                Text(artist.name)
+                    .font(BrandTypography.pageTitle)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.6)
+                Text(artist.plays == 1 ? "1 listen" : "\(artist.plays.formatted()) listens")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var rest: some View {
+        RankedList(items: Array(artists.dropFirst().prefix(4)), plays: plays) { $0.artist == $1.name }
     }
 }
 
@@ -850,8 +896,7 @@ struct RecapFact: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
-                .auraEyebrow()
-                .foregroundStyle(.secondary)
+                .auraLabel()
             Text(value)
                 .font(.callout.weight(.medium))
                 .lineLimit(2)
@@ -903,7 +948,7 @@ private struct HistoryRow: View {
 
     private func status(alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 2) {
-            PlayStatusPill(status: record.status)
+            PlayStatusLabel(status: record.status)
             if let reason = record.statusReason {
                 Text(reason)
                     .font(.caption2)
@@ -968,7 +1013,7 @@ private struct LastFMRemoteHistoryRow: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(.rect(cornerRadius: size * ArtworkView.cornerRatio, style: .continuous))
+        .clipShape(.rect(cornerRadius: ArtworkView.cornerRadius(for: size), style: .continuous))
     }
 
     private var remotePlaceholder: some View {
@@ -979,21 +1024,26 @@ private struct LastFMRemoteHistoryRow: View {
     }
 }
 
-private struct PlayStatusPill: View {
+/// A status in words. Only a play that needs something is given a color, so a long
+/// list stays calm.
+private struct PlayStatusLabel: View {
     let status: PlayStatus
 
     var body: some View {
-        StatusPill(title: status.rawValue, symbol: status.symbol, tint: tint)
+        HStack(spacing: 5) {
+            Image(systemName: status.symbol).imageScale(.small)
+            Text(status.rawValue)
+        }
+        .font(.callout)
+        .foregroundStyle(tint)
+        .accessibilityElement(children: .combine)
     }
 
-    /// Color follows the question people ask: green reached Last.fm, amber is on
-    /// its way, red needs a look, and grey stayed here.
-    private var tint: Color {
+    private var tint: AnyShapeStyle {
         switch status {
-        case .scrobbled: BrandColors.success
-        case .waiting: BrandColors.warning
-        case .notAccepted: BrandColors.error
-        case .notScrobbled, .skipped, .stoppedEarly, .unknown: BrandColors.neutral
+        case .waiting: AnyShapeStyle(BrandColors.warning)
+        case .notAccepted: AnyShapeStyle(BrandColors.error)
+        case .scrobbled, .notScrobbled, .skipped, .stoppedEarly, .unknown: AnyShapeStyle(.secondary)
         }
     }
 }

@@ -112,7 +112,6 @@ extension AuraSection where Accessory == EmptyView {
 /// Rows stacked on one surface, separated by inset dividers the caller places
 /// with `RowDivider`.
 struct RowGroup<Content: View>: View {
-    var style: AuraSurfaceStyle = .plain
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -122,7 +121,7 @@ struct RowGroup<Content: View>: View {
         .padding(.horizontal, BrandMetrics.cardPadding)
         .padding(.vertical, BrandSpacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .auraSurface(style)
+        .auraSurface()
     }
 }
 
@@ -175,23 +174,17 @@ struct StatusPill: View {
     }
 }
 
-/// The small tinted square that fronts a row or card. Rounded to a fixed ratio
-/// of its edge so every size reads as the same shape.
+/// The symbol that fronts a row, in a fixed square so text beside it lines up.
 struct SymbolTile: View {
     let symbol: String
     let tint: Color
     var size: CGFloat = BrandMetrics.tileMedium
-    var filled = false
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: size * 0.42, weight: .semibold))
-            .foregroundStyle(filled ? Color.white : tint)
+            .font(.system(size: size * 0.5, weight: .medium))
+            .foregroundStyle(tint)
             .frame(width: size, height: size)
-            .background(
-                filled ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(tint.opacity(0.13)),
-                in: .rect(cornerRadius: BrandRadius.tile(size), style: .continuous)
-            )
             .accessibilityHidden(true)
     }
 }
@@ -306,6 +299,8 @@ extension AppTheme {
                 endPoint: .trailing
             )
         }
+        // A cover's second color can be too dark to see at the start of a bar.
+        if id == CoverPalette.themeID { return LinearGradient(colors: [primaryColor], startPoint: .leading, endPoint: .trailing) }
         return LinearGradient(colors: [secondaryColor, primaryColor], startPoint: .leading, endPoint: .trailing)
     }
 }
@@ -335,67 +330,66 @@ struct AuraProgressBar: View {
     }
 }
 
-/// The aura around the playing artwork: the halo's sweep, blurred into light
-/// behind the cover. It turns with the halo while something plays, dims when
-/// paused, and freezes rather than disappearing under Reduce Motion.
-struct ArtworkAura<Content: View>: View {
-    let cornerRadius: CGFloat
-    let isPlaying: Bool
-    @ViewBuilder var content: Content
+/// Gives a page the colors of a cover: its light behind the content and its
+/// accent on the controls. Without a cover, or when the person prefers their own
+/// theme, the page keeps the theme it had.
+struct CoverLitPage: ViewModifier {
+    let cover: NSImage?
+    @State private var palette: CoverPalette?
+    @Environment(AppModel.self) private var model
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
+    func body(content: Content) -> some View {
+        let shown = model.preferences.matchesCoverColors ? cover : nil
+        let page = shown == nil ? theme : palette?.theme(for: colorScheme) ?? theme
         content
             .background {
-                BrandSweep(isPlaying: isPlaying) { angle in
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(theme.haloShading(angle: angle))
-                        .scaleEffect(1.04)
-                        .blur(radius: 34)
-                        .opacity(isPlaying ? (colorScheme == .dark ? 0.62 : 0.48) : 0.18)
-                }
-                .animation(.easeInOut(duration: 0.6), value: isPlaying)
-                .accessibilityHidden(true)
+                CoverBackdrop(image: shown)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: palette)
+            }
+            .environment(\.appTheme, page)
+            .tint(page.primaryColor)
+            .task(id: shown.map(ObjectIdentifier.init)) {
+                palette = shown?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap(CoverPalette.init(cover:))
             }
     }
 }
 
-/// Album artwork as ambient light for a whole pane. The cover is blurred far
-/// past recognition and a material sits between it and any text.
-struct AmbientArtworkBackdrop: View {
+/// The playing cover as light for the whole page: blurred past recognition, with
+/// its own colors fading into the canvas so text always sits on something calm.
+struct CoverBackdrop: View {
     let image: NSImage?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appTheme) private var theme
 
     var body: some View {
+        let canvas = theme.canvas(for: colorScheme)
+        let isDark = colorScheme == .dark
         ZStack {
-            theme.canvas(for: colorScheme)
+            canvas
             if let image {
                 Color.clear.overlay {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFill()
-                        .blur(radius: 90)
-                        .saturation(1.3)
-                        .opacity(colorScheme == .dark ? 0.55 : 0.45)
+                        .blur(radius: 110, opaque: true)
+                        .saturation(1.6)
+                        .opacity(isDark ? 0.85 : 0.55)
                 }
                 .clipped()
                 .transition(.opacity)
-            } else {
-                RadialGradient(
-                    colors: [theme.secondaryColor.opacity(0.16), .clear],
-                    center: .topLeading,
-                    startRadius: 0,
-                    endRadius: 700
-                )
             }
-            Rectangle().fill(.regularMaterial).opacity(colorScheme == .dark ? 0.55 : 0.5)
+            // A cover can be mostly gray around the one color people remember.
+            theme.primaryColor.opacity(isDark ? 0.16 : 0.12)
             LinearGradient(
-                colors: [.clear, theme.canvas(for: colorScheme).opacity(0.85)],
-                startPoint: .center,
-                endPoint: .bottom
-            )
+                stops: [
+                    .init(color: canvas.opacity(isDark ? 0.35 : 0.5), location: 0),
+                    .init(color: canvas.opacity(0.6), location: 0.5),
+                    .init(color: canvas.opacity(0.9), location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)

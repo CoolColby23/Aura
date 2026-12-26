@@ -13,13 +13,9 @@ struct DiagnosticsView: View {
             title: "Status & Support",
             subtitle: "What Aura can detect and share right now. Anything that needs you can be fixed from here."
         ) {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 240), spacing: BrandMetrics.gridSpacing, alignment: .top)],
-                alignment: .leading,
-                spacing: BrandMetrics.gridSpacing
-            ) {
-                ConnectionStatusCard(
-                    title: model.playbackServiceName,
+            RowGroup {
+                ConnectionRow(
+                    title: model.snapshot.track == nil ? "Music player" : model.playbackServiceName,
                     role: "Music detection",
                     symbol: "music.note",
                     status: model.musicStatus,
@@ -27,7 +23,8 @@ struct DiagnosticsView: View {
                     actionTitle: model.musicStatus == .awaitingPermission ? "Allow Access" : nil,
                     action: model.openAutomationSettings
                 )
-                ConnectionStatusCard(
+                RowDivider()
+                ConnectionRow(
                     title: "Discord",
                     role: "Rich Presence",
                     symbol: "bubble.left.and.bubble.right.fill",
@@ -36,7 +33,8 @@ struct DiagnosticsView: View {
                     actionTitle: discordActionTitle,
                     action: model.refreshDiscord
                 )
-                ConnectionStatusCard(
+                RowDivider()
+                ConnectionRow(
                     title: "Last.fm",
                     role: "Scrobbling",
                     symbol: "dot.radiowaves.left.and.right",
@@ -80,7 +78,7 @@ struct DiagnosticsView: View {
                 Button(showsTechnicalDetails ? "Hide" : "Show") {
                     withAnimation(.easeInOut(duration: 0.2)) { showsTechnicalDetails.toggle() }
                 }
-                .buttonStyle(.link)
+                .auraButton()
             } content: {
                 if showsTechnicalDetails {
                     technicalDetails
@@ -195,7 +193,7 @@ struct DiagnosticsView: View {
     }
 }
 
-private struct ConnectionStatusCard: View {
+private struct ConnectionRow: View {
     let title: String
     let role: String
     let symbol: String
@@ -203,47 +201,35 @@ private struct ConnectionStatusCard: View {
     let lastConnected: Date?
     let actionTitle: String?
     let action: () -> Void
-    @Environment(\.appTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: BrandMetrics.cardContentSpacing) {
-            HStack(spacing: BrandSpacing.sm) {
-                SymbolTile(symbol: symbol, tint: theme.readablePrimary(for: colorScheme), size: BrandMetrics.tileLarge)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.headline).lineLimit(1)
-                    Text(role).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            HStack(spacing: BrandSpacing.xs) {
-                Image(systemName: status.symbol)
-                    .foregroundStyle(status.tintColor)
-                    .accessibilityHidden(true)
-                Text(status.presentationLabel)
-                    .foregroundStyle(status.tintColor)
-            }
-            .font(.callout.weight(.semibold))
-            if let detail = status.detailLabel {
+        HStack(spacing: BrandMetrics.cardContentSpacing) {
+            SymbolTile(symbol: symbol, tint: .secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.callout.weight(.semibold))
                 Text(detail)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
-                    .lineLimit(3)
-            } else if let lastConnected {
-                Text("Last connected \(lastConnected.formatted(.relative(presentation: .named)))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: BrandSpacing.md)
+            HStack(spacing: BrandSpacing.xs) {
+                StatusDot(tint: status.tintColor)
+                Text(status.presentationLabel)
+            }
+            .font(.callout)
             if let actionTitle {
-                Button(actionTitle, action: action)
-                    .auraButton(prominent: true)
-                    .controlSize(.small)
+                Button(actionTitle, action: action).auraButton(prominent: true)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 124, alignment: .topLeading)
-        .padding(BrandMetrics.cardPadding)
-        .auraSurface(status.isActionable ? .raised : .plain)
+        .padding(.vertical, BrandMetrics.cardPaddingCompact)
         .accessibilityElement(children: .contain)
+    }
+
+    private var detail: String {
+        if let detail = status.detailLabel { return detail }
+        guard let lastConnected else { return role }
+        return "\(role). Last connected \(lastConnected.formatted(.relative(presentation: .named)))"
     }
 }
 
@@ -252,16 +238,14 @@ private struct SupportRow<Actions: View>: View {
     let title: String
     let detail: String
     @ViewBuilder var actions: Actions
-    @Environment(\.appTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: BrandMetrics.cardContentSpacing) {
-            SymbolTile(symbol: symbol, tint: theme.readablePrimary(for: colorScheme))
+            SymbolTile(symbol: symbol, tint: .secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.callout.weight(.semibold))
                 Text(detail)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
