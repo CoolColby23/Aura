@@ -6,6 +6,11 @@ enum LastFMError: LocalizedError, Equatable {
     case missingCredentials, unauthenticated, invalidResponse, approvalTimedOut, rejected(String)
     /// Last.fm refused this play for a reason that can clear. `after` is the minimum wait before another attempt.
     case retryLater(String, after: TimeInterval)
+    /// Last.fm asked every request to slow down, whatever it was about.
+    case rateLimited(String, after: TimeInterval)
+    /// Aura held this back itself: sharing was turned off or the account changed
+    /// before it went out.
+    case withheld
     case api(Int, String), transport(String)
     var errorDescription: String? {
         switch self {
@@ -13,7 +18,8 @@ enum LastFMError: LocalizedError, Equatable {
         case .unauthenticated: "Connect your Last.fm account."
         case .approvalTimedOut: "Aura stopped waiting for approval. Try again when you’re ready."
         case .invalidResponse: "Last.fm returned an invalid response."
-        case .rejected(let message), .retryLater(let message, _), .api(_, let message), .transport(let message): message
+        case .withheld: "Sharing was turned off before this was sent."
+        case .rejected(let message), .retryLater(let message, _), .rateLimited(let message, _), .api(_, let message), .transport(let message): message
         }
     }
 }
@@ -33,7 +39,7 @@ extension LastFMError {
     var mayStillBeApproved: Bool {
         switch self {
         case .api(let code, _): [8, 11, 14, 16].contains(code)
-        case .transport, .retryLater: true
+        case .transport, .retryLater, .rateLimited: true
         default: false
         }
     }
@@ -55,6 +61,8 @@ extension LastFMError {
             || message.localizedCaseInsensitiveContains("pro subscription")
     }
 
+    var rateLimitDelay: TimeInterval? { if case .rateLimited(_, let delay) = self { delay } else { nil } }
+
     var isConnectionIssue: Bool { if case .transport = self { true } else { false } }
 }
 
@@ -68,7 +76,14 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         self.credentialsStore = credentials; self.session = session; self.clock = clock
     }
 
+    /// Starting, cancelling, or signing out makes every earlier attempt stale, so
+    /// an answer that arrives late cannot sign anyone in.
+    private var authorizationEpoch = 0
+    private var pendingCommit: Task<Void, any Error>?
+
     func beginAuthorization() async throws -> URL {
+        authorizationEpoch += 1
+        let epoch = authorizationEpoch
         let credentials = try await credentials(requireSession: false)
         let response = try await call(method: "auth.getToken", parameters: [:], signed: true, sessionKey: nil, credentials: credentials)
         guard let token = response["token"] as? String,
@@ -78,11 +93,13 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         }
         // The short-lived authorization token is not a session key. Keeping the
         // values separate prevents reconnecting from destroying a working session.
-        try await credentialsStore.set(token, for: .lastFMAuthToken)
+        try await commit([.lastFMAuthToken: token], epoch: epoch)
         return url
     }
 
-    func completeAuthorization() async throws -> String {
+    func completeAuthorization() async throws -> String { try await completeAuthorization(epoch: authorizationEpoch) }
+
+    private func completeAuthorization(epoch: Int) async throws -> String {
         let credentials = try await credentials(requireSession: false)
         guard let token = await credentialsStore.value(for: .lastFMAuthToken) else { throw LastFMError.unauthenticated }
         let response = try await call(method: "auth.getSession", parameters: ["token": token], signed: true, sessionKey: nil, credentials: credentials)
@@ -91,10 +108,29 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         else {
             throw LastFMError.invalidResponse
         }
-        try await credentialsStore.set(key, for: .lastFMSessionKey)
-        try await credentialsStore.set(name, for: .lastFMUsername)
-        try await credentialsStore.remove(.lastFMAuthToken)
+        try await commit([.lastFMSessionKey: key, .lastFMUsername: name, .lastFMAuthToken: nil], epoch: epoch)
         return name
+    }
+
+    private func commit(_ changes: [Credential: String?], epoch: Int) async throws {
+        guard epoch == authorizationEpoch else { throw CancellationError() }
+        let task = Task { [credentialsStore] in try await credentialsStore.update(changes) }
+        pendingCommit = task
+        try await task.value
+    }
+
+    /// Stops an approval that is still pending. A working login is left alone.
+    func cancelAuthorization() async throws { try await invalidateAuthorization(removing: [.lastFMAuthToken]) }
+
+    func signOut() async throws {
+        try await invalidateAuthorization(removing: [.lastFMAuthToken, .lastFMSessionKey, .lastFMUsername])
+    }
+
+    private func invalidateAuthorization(removing credentials: [Credential]) async throws {
+        authorizationEpoch += 1
+        // A login being written at this moment must land before it is removed.
+        _ = await pendingCommit?.result
+        try await credentialsStore.update(Dictionary(uniqueKeysWithValues: credentials.map { ($0, nil) }))
     }
 
     /// Finishes signing in once the person approves Aura in the browser. Last.fm has
@@ -104,9 +140,11 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         timeout: TimeInterval = IntegrationPolicy.lastFMApprovalTimeout
     ) async throws -> String {
         let deadline = clock.now.addingTimeInterval(timeout)
+        let epoch = authorizationEpoch
         while true {
             try Task.checkCancellation()
-            do { return try await completeAuthorization() } catch let error as LastFMError {
+            guard epoch == authorizationEpoch else { throw CancellationError() }
+            do { return try await completeAuthorization(epoch: epoch) } catch let error as LastFMError {
                 guard error.mayStillBeApproved else { throw error }
                 guard clock.now < deadline else { throw LastFMError.approvalTimedOut }
             }
@@ -114,25 +152,31 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         }
     }
 
-    func updateNowPlaying(_ playback: PlaybackSession) async throws {
+    func updateNowPlaying(_ playback: PlaybackSession, permit: @escaping SendPermit = { true }) async throws {
         let credentials = try await credentials(requireSession: true)
         var values = trackParameters(playback)
-        if playback.track.duration > 0 { values["duration"] = String(Int(playback.track.duration)) }
+        if let seconds = Self.wholeSeconds(playback.track.duration) { values["duration"] = String(seconds) }
         _ = try await call(
             method: "track.updateNowPlaying", parameters: values, signed: true,
-            sessionKey: credentials.sessionKey, credentials: credentials)
+            sessionKey: credentials.sessionKey, credentials: credentials, permit: permit)
     }
 
     func enqueueScrobble(_ session: PlaybackSession) async {}
 
     func scrobble(title: String, artist: String, album: String?, duration: Double, startedAt: Date) async throws {
+        try await scrobble(
+            .init(title: title, artist: artist, album: album, duration: duration, startedAt: startedAt, account: nil), permit: { true })
+    }
+
+    func scrobble(_ play: ScrobbleSubmission, permit: @escaping SendPermit) async throws {
         let credentials = try await credentials(requireSession: true)
+        if let account = play.account, !LastFMAccount.isSame(account, credentials.username) { throw LastFMError.withheld }
         let values = Self.scrobbleParameters(
-            title: title, artist: artist, album: album, duration: duration, startedAt: startedAt
+            title: play.title, artist: play.artist, album: play.album, duration: play.duration, startedAt: play.startedAt
         )
         let response = try await call(
             method: "track.scrobble", parameters: values, signed: true,
-            sessionKey: credentials.sessionKey, credentials: credentials)
+            sessionKey: credentials.sessionKey, credentials: credentials, permit: permit)
         try Self.validateScrobbleResponse(response)
     }
 
@@ -172,18 +216,28 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         return rawTracks.compactMap(LastFMRemoteTrack.init(json:))
     }
 
-    private struct Credentials { let key: String; let secret: String; let sessionKey: String? }
+    private struct Credentials { let key: String; let secret: String; let sessionKey: String?; let username: String? }
 
     nonisolated static func scrobbleParameters(
         title: String, artist: String, album: String?, duration: Double, startedAt: Date
     ) -> [String: String] {
         var values = [
             "track": title, "artist": artist,
-            "timestamp": String(Int(startedAt.timeIntervalSince1970)),
+            "timestamp": String(Int(exactly: startedAt.timeIntervalSince1970.rounded(.down)) ?? 0),
         ]
-        if duration > 0 { values["duration"] = String(Int(duration)) } else { values["chosenByUser"] = "0" }
+        if let seconds = wholeSeconds(duration) {
+            values["duration"] = String(seconds)
+        } else if !(duration > 0) {
+            values["chosenByUser"] = "0"
+        }
         if let album, !album.isEmpty { values["album"] = album }
         return values
+    }
+
+    /// `nil` when the length is unknown or impossible. The play itself is still good.
+    nonisolated static func wholeSeconds(_ duration: TimeInterval) -> Int? {
+        guard duration > 0, duration <= TrackMetadata.longestDuration else { return nil }
+        return Int(duration)
     }
 
     private func credentials(requireSession: Bool) async throws -> Credentials {
@@ -194,7 +248,7 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         }
         let sessionKey = await credentialsStore.value(for: .lastFMSessionKey)
         if requireSession && (sessionKey?.isEmpty != false) { throw LastFMError.unauthenticated }
-        return Credentials(key: key, secret: secret, sessionKey: sessionKey)
+        return Credentials(key: key, secret: secret, sessionKey: sessionKey, username: await credentialsStore.value(for: .lastFMUsername))
     }
 
     private func trackParameters(_ session: PlaybackSession) -> [String: String] {
@@ -203,7 +257,10 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         return values
     }
 
-    private func call(method: String, parameters: [String: String], signed: Bool, sessionKey: String?, credentials: Credentials) async throws -> [String: Any] {
+    private func call(
+        method: String, parameters: [String: String], signed: Bool, sessionKey: String?, credentials: Credentials,
+        permit: SendPermit? = nil
+    ) async throws -> [String: Any] {
         // Reserve the request slot before suspending. Actors are reentrant, so merely
         // sleeping until earliestRequestAt lets every waiting call wake together and
         // send a burst that Last.fm rejects with error 29.
@@ -211,6 +268,12 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         let requestAt = max(now, earliestRequestAt)
         earliestRequestAt = requestAt.addingTimeInterval(0.35)
         let delay = requestAt.timeIntervalSince(now)
+        if permit != nil, delay > 5 {
+            // Last.fm asked for a long pause. Let the caller reschedule rather than
+            // hold a play here and send it long after the moment has passed.
+            earliestRequestAt = requestAt
+            throw LastFMError.rateLimited("Last.fm is busy. Aura will retry automatically.", after: delay)
+        }
         if delay > 0 { try await clock.sleep(until: requestAt) }
         let values = Self.requestValues(
             method: method, parameters: parameters, apiKey: credentials.key,
@@ -220,6 +283,12 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
         request.httpMethod = "POST"; request.timeoutInterval = IntegrationPolicy.lastFMTimeout
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Self.encodedBody(values)
+        // Loading credentials and waiting for a turn both take time. Sharing may have
+        // been turned off, or another account signed in, since this was asked for.
+        if let permit {
+            if let sessionKey, await credentialsStore.value(for: .lastFMSessionKey) != sessionKey { throw LastFMError.withheld }
+            guard await permit() else { throw LastFMError.withheld }
+        }
         do {
             let (data, response) = try await session.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode == 429 {
@@ -227,7 +296,7 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
                 // A malformed or excessive server delay must not stall every Last.fm operation.
                 let retryAfter = parsedDelay.isFinite ? min(300, max(5, parsedDelay)) : 30
                 earliestRequestAt = clock.now.addingTimeInterval(retryAfter)
-                throw LastFMError.retryLater("Last.fm is busy. Aura will retry automatically.", after: retryAfter)
+                throw LastFMError.rateLimited("Last.fm is busy. Aura will retry automatically.", after: retryAfter)
             }
             // Last.fm reports API errors, such as an expired session, with an HTTP
             // error status and a JSON body. Read the body before judging the status.
@@ -241,12 +310,15 @@ actor LastFMClient: Scrobbling, ScrobbleSubmitting {
             if let code {
                 if code == 29 {
                     earliestRequestAt = clock.now.addingTimeInterval(30)
-                    throw LastFMError.retryLater("Last.fm is busy. Aura will retry automatically.", after: 30)
+                    throw LastFMError.rateLimited("Last.fm is busy. Aura will retry automatically.", after: 30)
                 }
                 throw LastFMError.api(code, object["message"] as? String ?? "Last.fm error \(code)")
             }
             return object
-        } catch let error as LastFMError { throw error } catch { throw LastFMError.transport(error.localizedDescription) }
+        } catch let error as LastFMError { throw error } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw LastFMError.transport(error.localizedDescription)
+        }
     }
 
     static func signature(_ parameters: [String: String], secret: String) -> String {

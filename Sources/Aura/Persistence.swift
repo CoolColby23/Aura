@@ -127,19 +127,10 @@ enum AuraSchemaV1: VersionedSchema {
         var lastError: String?
         var stateRaw: String
 
-        init(session: PlaybackSession, now: Date = .now) {
-            id = UUID(); duplicateKey = session.duplicateKey
-            title = session.track.title; artist = session.track.artist; album = session.track.album
-            startedAt = session.startedAt
-            // A zero duration is the queue's durable signal for Apple Music Radio:
-            // the Last.fm client omits unknown duration and marks it as radio-selected.
-            duration = session.track.isAppleMusicRadio ? 0 : session.track.duration
-            attempts = 0; nextAttemptAt = now; stateRaw = QueueState.pending.rawValue
-        }
-
-        var state: QueueState {
-            get { QueueState(rawValue: stateRaw) ?? .pending }
-            set { stateRaw = newValue.rawValue }
+        init(duplicateKey: String, title: String, artist: String, album: String?, startedAt: Date, duration: Double) {
+            id = UUID(); self.duplicateKey = duplicateKey; self.title = title; self.artist = artist; self.album = album
+            self.startedAt = startedAt; self.duration = duration; attempts = 0
+            nextAttemptAt = startedAt; stateRaw = QueueState.pending.rawValue
         }
     }
 
@@ -166,15 +157,78 @@ enum AuraSchemaV1: VersionedSchema {
     }
 }
 
+/// Adds who a waiting play belongs to and which play in History it came from.
+/// Everything else is unchanged from `AuraSchemaV1`.
+enum AuraSchemaV2: VersionedSchema {
+    static let versionIdentifier = Schema.Version(3, 0, 0)
+    static var models: [any PersistentModel.Type] {
+        [
+            AuraSchemaV1.ActivityRecord.self, ScrobbleRecord.self,
+            AuraSchemaV1.DiagnosticRecord.self, AuraSchemaV1.IntegrationHealthEvent.self,
+        ]
+    }
+
+    @Model final class ScrobbleRecord {
+        @Attribute(.unique) var id: UUID
+        @Attribute(.unique) var duplicateKey: String
+        var title: String
+        var artist: String
+        var album: String?
+        var startedAt: Date
+        var duration: Double
+        var attempts: Int
+        var nextAttemptAt: Date
+        var lastError: String?
+        var stateRaw: String
+        /// The Last.fm account this play is for. `nil` when nobody was signed in, or
+        /// when an earlier version, which kept no owner, saved the play.
+        var account: String?
+        /// The `ActivityRecord` for the same play. `nil` for plays from earlier versions.
+        var activityID: UUID?
+
+        init(session: PlaybackSession, now: Date = .now, account: String? = nil) {
+            id = UUID(); duplicateKey = session.duplicateKey
+            title = session.track.title; artist = session.track.artist; album = session.track.album
+            startedAt = session.startedAt
+            // A zero duration is the queue's durable signal for Apple Music Radio:
+            // the Last.fm client omits unknown duration and marks it as radio-selected.
+            duration = session.track.isAppleMusicRadio ? 0 : session.track.duration
+            attempts = 0; nextAttemptAt = now; stateRaw = QueueState.pending.rawValue
+            self.account = account; activityID = session.id
+        }
+
+        init(duplicateKey: String, title: String, artist: String, album: String?, startedAt: Date, duration: Double) {
+            id = UUID(); self.duplicateKey = duplicateKey; self.title = title; self.artist = artist; self.album = album
+            self.startedAt = startedAt; self.duration = duration; attempts = 0
+            nextAttemptAt = startedAt; stateRaw = QueueState.pending.rawValue
+        }
+
+        var state: QueueState {
+            get { QueueState(rawValue: stateRaw) ?? .pending }
+            set { stateRaw = newValue.rawValue }
+        }
+
+        func belongs(to other: String?) -> Bool { LastFMAccount.isSame(account, other) }
+    }
+}
+
+enum LastFMAccount {
+    /// Last.fm names are not case sensitive.
+    static func isSame(_ lhs: String?, _ rhs: String?) -> Bool { lhs?.lowercased() == rhs?.lowercased() }
+}
+
 typealias ActivityRecord = AuraSchemaV1.ActivityRecord
-typealias ScrobbleRecord = AuraSchemaV1.ScrobbleRecord
+typealias ScrobbleRecord = AuraSchemaV2.ScrobbleRecord
 typealias DiagnosticRecord = AuraSchemaV1.DiagnosticRecord
 typealias IntegrationHealthEvent = AuraSchemaV1.IntegrationHealthEvent
 
 enum AuraMigrationPlan: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [AuraSchemaV0.self, AuraSchemaV1.self] }
+    static var schemas: [any VersionedSchema.Type] { [AuraSchemaV0.self, AuraSchemaV1.self, AuraSchemaV2.self] }
     static var stages: [MigrationStage] {
-        [.lightweight(fromVersion: AuraSchemaV0.self, toVersion: AuraSchemaV1.self)]
+        [
+            .lightweight(fromVersion: AuraSchemaV0.self, toVersion: AuraSchemaV1.self),
+            .lightweight(fromVersion: AuraSchemaV1.self, toVersion: AuraSchemaV2.self),
+        ]
     }
 }
 
@@ -195,6 +249,9 @@ enum QueueAdmission: Equatable {
     case duplicate
     case warning(String)
     case rejected(String)
+    /// The play could not be written to disk. It is retried with the next save, but
+    /// must not be described as safely waiting until then.
+    case notSaved(String)
 }
 
 @MainActor
@@ -216,7 +273,15 @@ final class PersistenceStore {
     let container: ModelContainer
     let isInMemory: Bool
     let storeURL: URL?
+    /// True for the stand-in store used while the real database cannot be opened.
+    let isTemporary: Bool
     private let queueLimits: QueueLimits
+    private let write: @MainActor (ModelContext) throws -> Void
+    /// Counts wholesale replacements of the stored data. Work that began against an
+    /// earlier generation must not apply its result to this one.
+    private(set) var generation = 0
+    /// Plays admitted to the queue that have not reached the disk yet.
+    private var unsavedAdmissions: Set<UUID> = []
     var context: ModelContext { container.mainContext }
     private(set) var lastError: PersistenceError?
     var onError: ((PersistenceError) -> Void)?
@@ -225,11 +290,15 @@ final class PersistenceStore {
         inMemory: Bool = false,
         storeURL: URL? = nil,
         legacyStoreURL: URL? = nil,
-        queueLimits: QueueLimits = .production
+        queueLimits: QueueLimits = .production,
+        isTemporary: Bool = false,
+        write: @escaping @MainActor (ModelContext) throws -> Void = { try $0.save() }
     ) throws {
         isInMemory = inMemory
+        self.isTemporary = isTemporary || inMemory
+        self.write = write
         self.queueLimits = queueLimits
-        let schema = Schema(versionedSchema: AuraSchemaV1.self)
+        let schema = Schema(versionedSchema: AuraSchemaV2.self)
         let resolvedStoreURL: URL?
         let configuration: ModelConfiguration
         if inMemory {
@@ -251,7 +320,9 @@ final class PersistenceStore {
         if let resolvedStoreURL { try PersistenceRecovery.markMigrationSuccessful(storeURL: resolvedStoreURL) }
     }
 
-    func record(_ session: PlaybackSession, artworkData: Data? = nil) {
+    /// Returns whether the play, and any queue entry admitted with it, reached the disk.
+    @discardableResult
+    func record(_ session: PlaybackSession, artworkData: Data? = nil) -> Bool {
         // A play already on file (for example after recovering an interrupted
         // session) is replaced rather than recorded twice; `id` is unique.
         let row = ActivityRecord(session: session, artworkData: artworkData.flatMap(HistoryArtwork.thumbnail))
@@ -266,44 +337,83 @@ final class PersistenceStore {
         // are decoration, so just the newest rows keep one.
         dropArtworkBeyondLimit()
         removeActivity(olderThanDays: Preferences.shared.historyRetentionDays)
-        save()
+        if save() { return true }
+        if session.outcome == .queued {
+            // Not waiting safely until a later save succeeds.
+            unsavedAdmissions.insert(session.id)
+            row.outcomeRaw = StoredOutcome(.played, note: .notSaved).raw
+        }
+        return false
     }
 
     private func activity(id: UUID) -> ActivityRecord? {
         try? context.fetch(FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.id == id })).first
     }
 
-    /// Carries what happened to a queued play over to its row in History. The two
-    /// share the exact start time, which survives a corrected title or artist.
-    func updateHistory(startedAt: Date, to outcome: SessionOutcome, note: ScrobbleNote? = nil) {
-        let descriptor = FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.startedAt == startedAt })
-        guard let rows = try? context.fetch(descriptor) else { return }
-        for row in rows {
-            let stored = row.storedOutcome
-            // Last.fm can accept a play just as it is removed from the queue.
-            let wasSentAnyway = outcome == .submitted && stored.note == .removed
-            guard wasSentAnyway || [.queued, .submitted, .failed].contains(stored.outcome) else { continue }
-            row.outcomeRaw = StoredOutcome(outcome, note: note).raw
-        }
+    /// The play in History a queue entry came from. Entries from earlier versions
+    /// only share its exact start time, so a match counts when nothing else fits.
+    func activity(for record: ScrobbleRecord) -> ActivityRecord? {
+        if let id = record.activityID { return activity(id: id) }
+        let startedAt = record.startedAt
+        let candidates =
+            (try? context.fetch(FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.startedAt == startedAt }))) ?? []
+        if candidates.count == 1 { return candidates[0] }
+        let named = candidates.filter { $0.title == record.title && $0.artist == record.artist }
+        return named.count == 1 ? named[0] : nil
     }
 
-    /// Earlier versions left every sent play marked as waiting. A play leaves the
-    /// queue once Last.fm accepts it, so one that is no longer there was sent.
+    /// Carries what happened to a queued play over to its row in History.
+    func updateHistory(for record: ScrobbleRecord, to outcome: SessionOutcome, note: ScrobbleNote? = nil) {
+        guard let row = activity(for: record) else { return }
+        updateHistory(row, to: outcome, note: note)
+    }
+
+    /// For an entry that left the queue while Last.fm was answering.
+    func updateHistory(activityID: UUID, to outcome: SessionOutcome) {
+        guard let row = activity(id: activityID) else { return }
+        updateHistory(row, to: outcome, note: nil)
+    }
+
+    private func updateHistory(_ row: ActivityRecord, to outcome: SessionOutcome, note: ScrobbleNote?) {
+        let stored = row.storedOutcome
+        // Last.fm can accept a play just as it is removed from the queue.
+        let wasSentAnyway = outcome == .submitted && stored.note == .removed
+        guard wasSentAnyway || [.queued, .submitted, .failed].contains(stored.outcome) else { return }
+        row.outcomeRaw = StoredOutcome(outcome, note: note).raw
+    }
+
+    /// Earlier versions left every play marked as waiting. One with no queue entry
+    /// is not waiting, but nothing says Last.fm accepted it either, so it becomes a
+    /// play whose fate was not recorded.
     @discardableResult
-    func settleSentPlays() -> Int {
+    func settleWaitingPlays() -> Int {
         let queuedRaw = SessionOutcome.queued.rawValue
-        let submittedRaw = QueueState.submitted.rawValue
         guard
             let rows = try? context.fetch(FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.outcomeRaw == queuedRaw })),
             !rows.isEmpty,
-            let unsent = try? context.fetch(FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.stateRaw != submittedRaw }))
+            let entries = try? context.fetch(FetchDescriptor<ScrobbleRecord>())
         else { return 0 }
-        let states = Dictionary(unsent.map { ($0.startedAt, $0.state) }, uniquingKeysWith: { first, _ in first })
+        let rowsByStart = Dictionary(grouping: rows, by: \.startedAt)
+        var states: [UUID: QueueState] = [:]
+        // An entry that cannot be told apart from another still means "waiting".
+        var ambiguous: Set<Date> = []
+        for entry in entries {
+            if let id = entry.activityID { states[id] = entry.state; continue }
+            let candidates = rowsByStart[entry.startedAt] ?? []
+            let named = candidates.filter { $0.title == entry.title && $0.artist == entry.artist }
+            if let match = candidates.count == 1 ? candidates.first : (named.count == 1 ? named.first : nil) {
+                states[match.id] = entry.state
+            } else {
+                ambiguous.insert(entry.startedAt)
+            }
+        }
         var changed = 0
         for row in rows {
-            switch states[row.startedAt] {
-            case nil: row.outcomeRaw = SessionOutcome.submitted.rawValue
+            switch states[row.id] {
+            case nil where ambiguous.contains(row.startedAt): continue
+            case nil: row.outcomeRaw = SessionOutcome.played.rawValue
             case .permanentlyFailed: row.outcomeRaw = SessionOutcome.failed.rawValue
+            case .submitted: row.outcomeRaw = SessionOutcome.submitted.rawValue
             default: continue
             }
             changed += 1
@@ -357,8 +467,21 @@ final class PersistenceStore {
         save()
     }
 
+    /// Adds a play to the queue and saves it.
     @discardableResult
-    func enqueue(_ session: PlaybackSession, now: Date = .now) -> QueueAdmission {
+    func enqueue(_ session: PlaybackSession, now: Date = .now, account: String? = nil) -> QueueAdmission {
+        let admission = admit(session, now: now, account: account)
+        switch admission {
+        case .accepted, .warning:
+            if save() { return admission }
+            return .notSaved(lastError?.localizedDescription ?? "Local data could not be saved.")
+        case .duplicate, .rejected, .notSaved: return admission
+        }
+    }
+
+    /// Adds a play to the queue without saving, so its row in History can be
+    /// written in the same transaction by `record(_:artworkData:)`.
+    func admit(_ session: PlaybackSession, now: Date = .now, account: String? = nil) -> QueueAdmission {
         let key = session.duplicateKey
         let legacyKey = session.legacyDuplicateKey
         let startedAt = session.startedAt
@@ -390,7 +513,7 @@ final class PersistenceStore {
         if permanent >= queueLimits.permanentLimit {
             return rejectQueue("Too many scrobbles need attention. Retry or remove failed items before new listens can be queued.")
         }
-        context.insert(ScrobbleRecord(session: session, now: now)); save()
+        context.insert(ScrobbleRecord(session: session, now: now, account: account))
         if pending + 1 == queueLimits.pendingWarning {
             return .warning("The offline scrobble queue is approaching its 5,000-item limit.")
         }
@@ -408,7 +531,7 @@ final class PersistenceStore {
         record.attempts = 0
         record.nextAttemptAt = now
         record.lastError = nil
-        updateHistory(startedAt: record.startedAt, to: .queued)
+        updateHistory(for: record, to: .queued)
         save()
         return true
     }
@@ -417,7 +540,7 @@ final class PersistenceStore {
         let descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.id == id })
         guard let record = try? context.fetch(descriptor).first else { return }
         // An accepted play stays listed for a moment; removing it takes nothing back.
-        if record.state != .submitted { updateHistory(startedAt: record.startedAt, to: .played, note: .removed) }
+        if record.state != .submitted { updateHistory(for: record, to: .played, note: .removed) }
         context.delete(record)
         save()
     }
@@ -438,7 +561,7 @@ final class PersistenceStore {
             record.attempts = 0
             record.nextAttemptAt = now
             record.lastError = nil
-            updateHistory(startedAt: record.startedAt, to: .queued)
+            updateHistory(for: record, to: .queued)
         }
         save()
         return records.count
@@ -458,7 +581,7 @@ final class PersistenceStore {
             record.state = .pending
             record.attempts = 0
             record.nextAttemptAt = now
-            updateHistory(startedAt: record.startedAt, to: .queued)
+            updateHistory(for: record, to: .queued)
         }
         save()
         return records.count
@@ -474,7 +597,7 @@ final class PersistenceStore {
         )
         guard let records = try? context.fetch(descriptor), !records.isEmpty else { return 0 }
         for record in records {
-            if state != .submitted { updateHistory(startedAt: record.startedAt, to: .played, note: .removed) }
+            if state != .submitted { updateHistory(for: record, to: .played, note: .removed) }
             context.delete(record)
         }
         save()
@@ -496,6 +619,8 @@ final class PersistenceStore {
         guard let record = try? context.fetch(descriptor).first,
             record.state == .permanentlyFailed
         else { return false }
+        // Find the original before its title changes here.
+        if record.activityID == nil { record.activityID = activity(for: record)?.id }
         record.title = cleanTitle
         record.artist = cleanArtist
         let cleanAlbum = album?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -504,7 +629,7 @@ final class PersistenceStore {
         record.attempts = 0
         record.nextAttemptAt = now
         record.lastError = nil
-        updateHistory(startedAt: record.startedAt, to: .queued)
+        updateHistory(for: record, to: .queued)
         save()
         return true
     }
@@ -550,15 +675,52 @@ final class PersistenceStore {
         save()
     }
 
-    func save() {
+    /// Unsaved changes stay in the context after a failure, so the next save that
+    /// succeeds includes them.
+    @discardableResult
+    func save() -> Bool {
         do {
-            try context.save()
+            try write(context)
+            if !unsavedAdmissions.isEmpty {
+                for id in unsavedAdmissions {
+                    guard let row = activity(id: id), row.storedOutcome.note == .notSaved else { continue }
+                    row.outcomeRaw = SessionOutcome.queued.rawValue
+                }
+                try write(context)
+                unsavedAdmissions.removeAll()
+            }
             lastError = nil
+            return true
         } catch {
             let wrapped = PersistenceError.save(Redactor.redact(error.localizedDescription))
             lastError = wrapped
             onError?(wrapped)
+            return false
         }
+    }
+
+    /// Nothing may leave the Mac before the record of it is on disk.
+    func isSaved() -> Bool { (!context.hasChanges && unsavedAdmissions.isEmpty) || save() }
+
+    /// Call when all stored plays are about to be replaced.
+    func beginGeneration() {
+        generation += 1
+        unsavedAdmissions.removeAll()
+    }
+
+    /// Assigns waiting plays from one owner to another account, after the person
+    /// has said that is where they belong.
+    @discardableResult
+    func reassignScrobbles(from owner: String?, to account: String, now: Date = .now) -> Int {
+        let submittedRaw = QueueState.submitted.rawValue
+        let descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.stateRaw != submittedRaw })
+        guard let records = try? context.fetch(descriptor).filter({ $0.belongs(to: owner) }), !records.isEmpty else { return 0 }
+        for record in records {
+            record.account = account
+            if record.state != .permanentlyFailed { record.nextAttemptAt = now }
+        }
+        save()
+        return records.count
     }
 
     private func rejectQueue(_ message: String) -> QueueAdmission {

@@ -53,6 +53,7 @@ struct QueueView: View {
     @State private var searchText = ""
     @State private var confirmingRetryAll = false
     @State private var confirmingRemoveBlocked = false
+    @State private var pendingTransfer: HeldPlays?
 
     var body: some View {
         // Read once per render: each of these filters the full query result.
@@ -60,6 +61,7 @@ struct QueueView: View {
         let visible = visibleRecords
         let blocked = queued.count { $0.state == .permanentlyFailed }
         let sharedError = blocked > 0 ? commonError(in: queued) : nil
+        let held = model.heldScrobbleOwners(in: queued).map(HeldPlays.init)
         AuraPage(title: "Pending Plays", subtitle: subtitle(queued: queued, blocked: blocked)) {
             if !queued.isEmpty {
                 Button("Retry All", systemImage: "arrow.clockwise") { confirmingRetryAll = true }
@@ -74,6 +76,16 @@ struct QueueView: View {
                     case .lastFMOff, .needsReconnection:
                         Button("Last.fm Settings") { model.openSettings(.lastFM) }.auraButton()
                     }
+                }
+            }
+            ForEach(held) { plays in
+                AuraCallout(
+                    symbol: "person.crop.circle.badge.questionmark",
+                    tint: BrandColors.warning,
+                    title: plays.title,
+                    message: plays.message(account: model.lastFMUsername)
+                ) {
+                    Button("Send to \(model.lastFMUsername)…") { pendingTransfer = plays }.auraButton()
                 }
             }
             if blocked > 0 {
@@ -120,6 +132,7 @@ struct QueueView: View {
                         if index > 0 { RowDivider(inset: BrandMetrics.rowArtwork + BrandMetrics.cardContentSpacing) }
                         QueueRow(
                             record: record,
+                            isHeld: !model.lastFMUsername.isEmpty && !record.belongs(to: model.lastFMUsername),
                             showsInlineError: record.state != .permanentlyFailed || record.lastError != sharedError
                         ) {
                             queueActions(for: record)
@@ -142,6 +155,17 @@ struct QueueView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This clears each play's backoff and error, including plays that previously stopped retrying.")
+        }
+        .confirmationDialog(
+            pendingTransfer.map { "Send \($0.countText) to \(model.lastFMUsername)?" } ?? "",
+            isPresented: Binding(get: { pendingTransfer != nil }, set: { if !$0 { pendingTransfer = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingTransfer
+        ) { plays in
+            Button("Send to \(model.lastFMUsername)") { model.sendHeldScrobbles(from: plays.owner) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("They are added to that Last.fm profile. Aura can’t move or remove them afterward.")
         }
         .confirmationDialog(
             "Remove every play that needs attention?",
@@ -215,10 +239,12 @@ struct QueueView: View {
         // `.pending` with a future `nextAttemptAt`.
         let next =
             queued
-            .filter { $0.state == .pending || $0.state == .retrying }
+            .filter { ($0.state == .pending || $0.state == .retrying) && $0.belongs(to: model.lastFMUsername) }
             .map(\.nextAttemptAt)
             .min()
-        guard let next, next > .now else { return "\(waiting) Aura keeps retrying in the background." }
+        // Everything left belongs to another account, so nothing is being retried.
+        guard let next else { return waiting }
+        guard next > .now else { return "\(waiting) Aura keeps retrying in the background." }
         return "\(waiting) Next attempt around \(next.formatted(date: .omitted, time: .shortened))."
     }
 
@@ -282,6 +308,26 @@ private struct QueueTools: ViewModifier {
     }
 }
 
+/// Plays that wait for an account other than the one signed in.
+struct HeldPlays: Identifiable, Equatable {
+    /// `nil` when the plays were queued before Aura kept track of accounts.
+    let owner: String?
+    let count: Int
+    var id: String { owner?.lowercased() ?? "" }
+
+    var countText: String { "\(count) \(count == 1 ? "play" : "plays")" }
+    var title: String {
+        guard let owner else { return "\(countText) from before this update" }
+        return "\(countText) for \(owner)"
+    }
+    func message(account: String) -> String {
+        guard let owner else {
+            return "Earlier versions didn’t record which Last.fm account a waiting play was for. Confirm that these belong to \(account)."
+        }
+        return "Sign in as \(owner) to send them, or send them to \(account) instead."
+    }
+}
+
 private struct QueueRemoval: Identifiable {
     let id: UUID
     let title: String
@@ -289,6 +335,8 @@ private struct QueueRemoval: Identifiable {
 
 private struct QueueRow<Actions: View>: View {
     let record: ScrobbleRecord
+    /// Waiting for a different account, so nothing is being retried.
+    let isHeld: Bool
     let showsInlineError: Bool
     @ViewBuilder let actions: () -> Actions
 
@@ -315,9 +363,9 @@ private struct QueueRow<Actions: View>: View {
             .accessibilityElement(children: .combine)
             Spacer(minLength: BrandMetrics.cardContentSpacing)
             VStack(alignment: .trailing, spacing: BrandSpacing.xs) {
-                Label(record.stateRaw.queueDisplayName, systemImage: symbol)
+                Label(isHeld ? "On hold" : record.stateRaw.queueDisplayName, systemImage: isHeld ? "pause.circle" : symbol)
                     .font(.callout)
-                    .foregroundStyle(tint)
+                    .foregroundStyle(isHeld ? BrandColors.neutral : tint)
                 Text(timingDetail)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -338,7 +386,7 @@ private struct QueueRow<Actions: View>: View {
     }
 
     private var timingDetail: String {
-        if record.state != .permanentlyFailed, record.nextAttemptAt > .now {
+        if !isHeld, record.state != .permanentlyFailed, record.nextAttemptAt > .now {
             return "Retry \(record.nextAttemptAt.formatted(date: .omitted, time: .shortened))"
         }
         return record.startedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute())
@@ -369,7 +417,13 @@ private struct QueuedCover: View {
 
     init(record: ScrobbleRecord) {
         let startedAt = record.startedAt, title = record.title
-        var descriptor = FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.startedAt == startedAt && $0.title == title })
+        // A corrected title no longer matches History, so prefer the direct link.
+        var descriptor =
+            if let id = record.activityID {
+                FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.id == id })
+            } else {
+                FetchDescriptor<ActivityRecord>(predicate: #Predicate { $0.startedAt == startedAt && $0.title == title })
+            }
         descriptor.fetchLimit = 1
         _plays = Query(descriptor)
     }

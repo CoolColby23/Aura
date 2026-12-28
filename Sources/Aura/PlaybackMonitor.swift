@@ -3,16 +3,57 @@ import CryptoKit
 import Foundation
 import os
 
-enum PlaybackSourceSelector {
-    static func select(
-        music: PlaybackSnapshot, spotify: PlaybackSnapshot?, youtube: PlaybackSnapshot?,
-        tidal: PlaybackSnapshot?
-    ) -> PlaybackSnapshot {
-        let candidates = [Optional(music), spotify, youtube, tidal].compactMap { $0 }
-        if let playing = candidates.first(where: { $0.state == .playing }) { return playing }
-        if music.confidence == .low { return music }
-        if let paused = candidates.first(where: { $0.state == .paused }) { return paused }
-        return music
+/// Holds readings the app has not looked at yet. A newer one replaces the last only
+/// if it says the same song simply played on, so a slow moment in the app cannot
+/// hide a song that came and went.
+final class PlaybackUpdateBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [PlaybackMonitorUpdate] = []
+    private var waiter: CheckedContinuation<PlaybackMonitorUpdate?, Never>?
+    private var isFinished = false
+    static let limit = 200
+
+    func push(_ update: PlaybackMonitorUpdate) {
+        let waiting = lock.withLock { () -> CheckedContinuation<PlaybackMonitorUpdate?, Never>? in
+            guard !isFinished else { return nil }
+            if let waiter {
+                self.waiter = nil
+                return waiter
+            }
+            if let last = pending.last, Self.continues(update.playback, last.playback) { pending.removeLast() }
+            pending.append(update)
+            if pending.count > Self.limit { pending.removeFirst() }
+            return nil
+        }
+        waiting?.resume(returning: update)
+    }
+
+    func next() async -> PlaybackMonitorUpdate? {
+        await withCheckedContinuation { continuation in
+            let ready = lock.withLock { () -> (value: PlaybackMonitorUpdate?, CheckedContinuation<PlaybackMonitorUpdate?, Never>?)? in
+                if !pending.isEmpty { return (pending.removeFirst(), continuation) }
+                if isFinished { return (nil, continuation) }
+                // Only one reader is expected; never leave an earlier one hanging.
+                let earlier = waiter
+                waiter = continuation
+                return earlier.map { (nil, $0) }
+            }
+            if let (value, reader) = ready { reader?.resume(returning: value) }
+        }
+    }
+
+    func finish() {
+        let waiting = lock.withLock {
+            isFinished = true
+            defer { waiter = nil }
+            return waiter
+        }
+        waiting?.resume(returning: nil)
+    }
+
+    private static func continues(_ next: PlaybackSnapshot, _ last: PlaybackSnapshot) -> Bool {
+        next.track?.identity == last.track?.identity && next.state == last.state && next.confidence == last.confidence
+            && next.position >= last.position - 1
     }
 }
 
@@ -20,7 +61,7 @@ actor PlaybackMonitor: PlaybackProviding {
     private let clock: any AppClock
     private let providers: [PlaybackProviderID: any PlaybackProvider]
     private let coordinator = PlaybackCoordinator()
-    private var continuation: AsyncStream<PlaybackMonitorUpdate>.Continuation?
+    private var updates: PlaybackUpdateBuffer?
     private var monitoringTask: Task<Void, Never>?
     private var enabledProviders = Set(PlaybackProviderID.allCases)
     private var providerPriority = PlaybackProviderID.allCases
@@ -29,6 +70,8 @@ actor PlaybackMonitor: PlaybackProviding {
         uniqueKeysWithValues: PlaybackProviderID.allCases.map { ($0, ProviderHealth.inactive) }
     )
     private var lastFullHealthRefresh = Date.distantPast
+    private var healthTask: Task<Void, Never>?
+    private var readings: [PlaybackProviderID: Task<ProviderSnapshot, Never>] = [:]
     private var currentSleep: Task<Void, Never>?
     private var pollRequested = false
     private let playerEvents: PlayerEventObserver?
@@ -52,19 +95,21 @@ actor PlaybackMonitor: PlaybackProviding {
     }
 
     func snapshots() -> AsyncStream<PlaybackMonitorUpdate> {
-        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            self.continuation = continuation
-            monitoringTask?.cancel()
-            monitoringTask = Task { await poll() }
-            playerEvents?.start { [weak self] in Task { await self?.requestPoll() } }
-        }
+        let updates = PlaybackUpdateBuffer()
+        self.updates?.finish()
+        self.updates = updates
+        monitoringTask?.cancel()
+        monitoringTask = Task { await poll(into: updates) }
+        playerEvents?.start { [weak self] in Task { await self?.requestPoll() } }
+        return AsyncStream(unfolding: { await updates.next() }, onCancel: { updates.finish() })
     }
 
     func stop() {
         monitoringTask?.cancel()
+        healthTask?.cancel()
         currentSleep?.cancel()
         playerEvents?.stop()
-        continuation?.finish()
+        updates?.finish()
     }
 
     /// Reads the players right away instead of waiting for the next poll.
@@ -86,7 +131,7 @@ actor PlaybackMonitor: PlaybackProviding {
     func setDemoModeEnabled(_ enabled: Bool) {
         demoStartedAt = enabled ? clock.now : nil
         if let demoStartedAt {
-            continuation?.yield(
+            updates?.push(
                 PlaybackMonitorUpdate(
                     playback: DemoPlaybackSequence.snapshot(at: clock.now, startedAt: demoStartedAt),
                     providerHealth: Dictionary(uniqueKeysWithValues: PlaybackProviderID.allCases.map { ($0, .disabled) }),
@@ -95,10 +140,11 @@ actor PlaybackMonitor: PlaybackProviding {
         }
     }
 
-    private func poll() async {
+    private func poll(into updates: PlaybackUpdateBuffer) async {
         while !Task.isCancelled {
             let update = await readPlayback()
-            continuation?.yield(update)
+            guard !Task.isCancelled else { return }
+            updates.push(update)
             let followsRequest = pollRequested
             pollRequested = false
             await pause(for: Self.pollInterval(after: update.playback, followsPlayerEvent: followsRequest))
@@ -156,8 +202,10 @@ actor PlaybackMonitor: PlaybackProviding {
                 snapshots.append(measured.snapshot); durations[id] = measured.duration
             }
             // Choosing between paused or silent players needs every reading. Only a
-            // playing one can settle it early.
-            if snapshots.last?.playback?.state == .playing, !refreshesAllHealth {
+            // playing one can settle it early. The rest are checked behind its back, so
+            // one that is slow to answer never holds up the song that is playing.
+            if snapshots.last?.playback?.state == .playing {
+                if refreshesAllHealth { refreshHealth(of: readingOrder.filter { enabledProviders.contains($0) && durations[$0] == nil }) }
                 let selected = await coordinator.select(snapshots, priority: providerPriority, now: clock.now)
                 return finishUpdate(selected, startedAt: pollStartedAt, durations: durations, signpostID: signpostID)
             }
@@ -169,9 +217,24 @@ actor PlaybackMonitor: PlaybackProviding {
 
     private func measuredSnapshot(_ provider: any PlaybackProvider) async -> (snapshot: ProviderSnapshot, duration: TimeInterval) {
         let startedAt = Date()
-        let result = await provider.snapshot()
+        // A background health check may already be asking this player.
+        let reading = readings[provider.id] ?? Task { await provider.snapshot() }
+        readings[provider.id] = reading
+        let result = await reading.value
+        if readings[provider.id] == reading { readings[provider.id] = nil }
         latestHealth[provider.id] = result.health
         return (result, Date().timeIntervalSince(startedAt))
+    }
+
+    private func refreshHealth(of ids: [PlaybackProviderID]) {
+        guard healthTask == nil else { return }
+        lastFullHealthRefresh = clock.now
+        healthTask = Task {
+            for id in ids where !Task.isCancelled {
+                if let provider = providers[id] { _ = await measuredSnapshot(provider) }
+            }
+            healthTask = nil
+        }
     }
 
     private func finishUpdate(

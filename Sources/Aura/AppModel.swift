@@ -52,6 +52,14 @@ final class AppModel {
     var lastFMHistoryNeedsPro = false
     var lastFMApproval = LastFMApproval.idle
     @ObservationIgnored private var approvalTask: Task<Void, Never>?
+    /// Counts sign-ins and sign-outs. An answer to a request made before the latest
+    /// one is about somebody else and is dropped.
+    @ObservationIgnored private var accountGeneration = 0
+    @ObservationIgnored private var nowPlayingTask: Task<Void, Never>?
+    /// Counts clears, so a checkpoint read before one is not written after it.
+    @ObservationIgnored private var historyClears = 0
+    /// Brings the dashboard forward, opening a window if none is left.
+    @ObservationIgnored var openDashboard: () -> Void = { NSApp?.activate() }
     var lastFMRemoteTracksLoading = false
     let preferences: Preferences
 
@@ -121,7 +129,8 @@ final class AppModel {
                 let section = DashboardSection(rawValue: name)
             else { return }
             Task { @MainActor in
-                self?.selectedSection = section; NSApp.activate()
+                self?.navigate(to: section)
+                self?.openDashboard()
             }
         }
         privateModeIntentObserver = NotificationCenter.default.addObserver(
@@ -155,13 +164,20 @@ final class AppModel {
             }
         }
         queue.onSubmitted = { [weak self] duplicateKey in
-            self?.markSessionSubmitted(duplicateKey: duplicateKey)
-            if self?.lastFMStatus != .connected { self?.lastFMStatus = .connected }
+            guard let self else { return }
+            self.markSessionSubmitted(duplicateKey: duplicateKey)
+            // The answer may arrive after Last.fm was turned off or disconnected.
+            guard self.preferences.lastFMEnabled, !self.lastFMUsername.isEmpty else { return }
+            if self.lastFMStatus != .connected { self.lastFMStatus = .connected }
         }
-        queue.onConnectionIssue = { [weak self] error in self?.updateLastFMStatus(for: error) }
+        queue.onConnectionIssue = { [weak self] error in
+            guard let self, self.preferences.lastFMEnabled else { return }
+            self.updateLastFMStatus(for: error)
+        }
+        queue.account = { [weak self] in self?.signedInAccount }
         queue.canSubmit = { [weak self] in
             guard let self else { return false }
-            return self.started && self.preferences.lastFMEnabled && self.allowsExternalPublishing
+            return self.started && self.signedInAccount != nil && self.preferences.lastFMEnabled && self.allowsExternalPublishing
         }
         queue.onCapacity = { [weak self] message in
             Task { @MainActor in
@@ -174,9 +190,11 @@ final class AppModel {
         }
         store.onError = { [weak self] error in self?.persistenceIssue = error.localizedDescription }
         store.rearmScrobblesAbandonedByAttemptLimit(now: clock.now)
-        store.settleSentPlays()
+        store.settleWaitingPlays()
         queue.start()
         monitoringTask = Task {
+            // Plays are kept for the account they belong to, so know it first.
+            await loadLastFMAccount()
             await restoreCheckpoint()
             await monitor.setEnabledProviders(preferences.enabledPlaybackProviders)
             await monitor.setProviderPriority(preferences.playbackProviderOrder)
@@ -259,7 +277,7 @@ final class AppModel {
     /// Shrinks covers saved by earlier versions once, well after launch so it
     /// never competes with startup. A marker beside the store records completion.
     private func scheduleStorageMaintenance() {
-        guard !store.isInMemory, let storeURL = store.storeURL else { return }
+        guard !store.isTemporary, let storeURL = store.storeURL else { return }
         let marker = storeURL.deletingLastPathComponent().appendingPathComponent(".history-artwork-compacted")
         guard !FileManager.default.fileExists(atPath: marker.path) else { return }
         maintenanceTask = Task { [store] in
@@ -275,6 +293,7 @@ final class AppModel {
         started = false
         monitoringTask?.cancel()
         artworkTask?.cancel()
+        nowPlayingTask?.cancel()
         queue.stop()
         privacyTask?.cancel()
         maintenanceTask?.cancel()
@@ -306,7 +325,9 @@ final class AppModel {
         guard let checkpoints, !demoModeEnabled else { return }
         guard force || clock.now.timeIntervalSince(lastCheckpointAt) >= IntegrationPolicy.checkpointInterval else { return }
         lastCheckpointAt = clock.now
-        guard let tracker = await tracker.checkpoint() else { checkpoints.remove(); return }
+        let clears = historyClears
+        guard var tracker = await tracker.checkpoint() else { checkpoints.remove(); return }
+        if clears != historyClears { tracker.finished = [] }
         checkpoints.save(.init(tracker: tracker, approvedSessionIDs: pendingScrobbleSessionIDs))
     }
 
@@ -355,6 +376,7 @@ final class AppModel {
     func setPrivate(until: Date?) {
         preferences.privateMode = true
         preferences.privateUntil = until
+        nowPlayingTask?.cancel()
         schedulePrivacyExpiration()
         WidgetSnapshotService.publish(latestSnapshot, isPrivate: true)
         // Restart any cover search in progress so it stays on this Mac.
@@ -395,6 +417,8 @@ final class AppModel {
             NSWorkspace.shared.open(try await lastFM.beginAuthorization())
             lastFMStatus = .connecting
             waitForLastFMApproval()
+        } catch is CancellationError {
+            // Cancelled, disconnected, or started again meanwhile.
         } catch {
             lastFMApproval = .failed(error.localizedDescription)
             updateLastFMStatus(for: error)
@@ -407,6 +431,8 @@ final class AppModel {
         approvalTask = Task { [weak self, lastFM] in
             do {
                 let name = try await lastFM.waitForApproval()
+                // Once the login is stored the account is signed in, even if someone
+                // pressed Cancel a moment too late. `syncLastFMAccount` shows that.
                 guard !Task.isCancelled else { return }
                 // Bring Aura back from the browser to show that it worked.
                 NSApp?.activate()
@@ -422,15 +448,52 @@ final class AppModel {
     func cancelLastFMAuthorization() {
         approvalTask?.cancel()
         lastFMApproval = .idle
-        showLastFMSignedOut()
-        Task { try? await credentials.remove(.lastFMAuthToken) }
+        Task {
+            do { try await lastFM.cancelAuthorization() } catch { lastFMApproval = .failed(Self.credentialFailure(error)) }
+            await syncLastFMAccount()
+        }
     }
 
     private func showLastFMSignedOut() {
         lastFMStatus = preferences.lastFMEnabled ? .authorizationExpired : .disabled
     }
 
-    private func finishLastFMAuthorization(as name: String) async {
+    /// The account whose plays may be sent, once its name has been loaded.
+    private var signedInAccount: String? { lastFMUsername.isEmpty ? nil : lastFMUsername }
+
+    private func loadLastFMAccount() async {
+        lastFMUsername = await credentials.value(for: .lastFMUsername) ?? ""
+    }
+
+    /// Shows whatever login is really stored after something was cancelled.
+    private func syncLastFMAccount() async {
+        let previous = lastFMUsername
+        let isSignedIn = await credentials.value(for: .lastFMSessionKey)?.isEmpty == false
+        await loadLastFMAccount()
+        if !LastFMAccount.isSame(previous, lastFMUsername) { forgetAccountState() }
+        guard preferences.lastFMEnabled, lastFMApproval != .waiting else { return }
+        let isUsable = isSignedIn && !lastFMUsername.isEmpty && !queue.isWaitingForAccount
+        lastFMStatus = isUsable ? .connected : .authorizationExpired
+    }
+
+    private static func credentialFailure(_ error: any Error) -> String {
+        "Aura couldn’t change its saved Last.fm sign-in. \(Redactor.redact(error.localizedDescription))"
+    }
+
+    /// Drops everything learned from the previous login, including answers still on
+    /// their way.
+    private func forgetAccountState() {
+        accountGeneration += 1
+        nowPlayingTask?.cancel()
+        lastFMRemoteTracks = []
+        lastFMRemoteTracksUpdatedAt = nil
+        lastFMRemoteTracksError = nil
+        lastFMRemoteTracksLoading = false
+        lastFMHistoryNeedsPro = false
+    }
+
+    func finishLastFMAuthorization(as name: String) async {
+        forgetAccountState()
         lastFMUsername = name
         lastFMApproval = .idle
         preferences.lastFMEnabled = true
@@ -444,17 +507,37 @@ final class AppModel {
     func disconnectLastFM() async {
         approvalTask?.cancel()
         lastFMApproval = .idle
-        try? await credentials.remove(.lastFMAuthToken)
-        try? await credentials.remove(.lastFMSessionKey)
-        try? await credentials.remove(.lastFMUsername)
-        lastFMUsername = ""
         preferences.lastFMEnabled = false
         lastFMStatus = .disabled
-        lastFMRemoteTracks = []
-        lastFMRemoteTracksUpdatedAt = nil
-        lastFMRemoteTracksError = nil
-        lastFMHistoryNeedsPro = false
-        store.log("lastfm", "Account disconnected")
+        forgetAccountState()
+        do {
+            try await lastFM.signOut()
+            lastFMUsername = ""
+            store.log("lastfm", "Account disconnected")
+        } catch {
+            // The login is still on this Mac. Keep showing the account, so it can be
+            // disconnected again, rather than claiming it is gone.
+            lastFMApproval = .failed(Self.credentialFailure(error))
+            store.log("lastfm", error.localizedDescription)
+        }
+    }
+
+    /// Plays waiting for an account other than the one signed in, by owner.
+    /// `nil` is for plays with no recorded owner.
+    func heldScrobbleOwners(in records: [ScrobbleRecord]) -> [(owner: String?, count: Int)] {
+        guard let account = signedInAccount else { return [] }
+        let held = records.filter { $0.state != .submitted && !$0.belongs(to: account) }
+        return Dictionary(grouping: held) { $0.account?.lowercased() }
+            .map { (owner: $0.value.first?.account, count: $0.value.count) }
+            .sorted { ($0.owner ?? "") < ($1.owner ?? "") }
+    }
+
+    /// Sends another owner's waiting plays to the signed-in account. Only the person
+    /// can decide this, so nothing calls it on its own.
+    func sendHeldScrobbles(from owner: String?) {
+        guard let account = signedInAccount else { return }
+        store.reassignScrobbles(from: owner, to: account, now: clock.now)
+        Task { await queue.process() }
     }
 
     /// Loads recent scrobbles from the connected Last.fm account so Listening History
@@ -474,9 +557,13 @@ final class AppModel {
             return
         }
         lastFMRemoteTracksLoading = true
-        defer { lastFMRemoteTracksLoading = false }
+        let generation = accountGeneration
+        // After a sign-out or another sign-in, these belong to the wrong account.
+        var isCurrent: Bool { generation == accountGeneration && preferences.lastFMEnabled }
+        defer { if generation == accountGeneration { lastFMRemoteTracksLoading = false } }
         do {
             let tracks = try await lastFM.recentTracks(limit: 80)
+            guard isCurrent else { return }
             lastFMRemoteTracks = tracks
             lastFMRemoteTracksUpdatedAt = clock.now
             lastFMRemoteTracksError = nil
@@ -485,6 +572,7 @@ final class AppModel {
             // clear a refused one.
             if lastFMStatus != .connected, !queue.isWaitingForAccount { lastFMStatus = .connected }
         } catch {
+            guard isCurrent else { return }
             let failure = error as? LastFMError
             lastFMRemoteTracksError = error.localizedDescription
             lastFMHistoryNeedsPro = failure?.requiresProSubscription == true
@@ -548,7 +636,7 @@ final class AppModel {
         credentialDraft.lastFMAPIKey = await credentials.value(for: .lastFMAPIKey) ?? ""
         let storedSecret = await credentials.value(for: .lastFMSecret)
         hasStoredLastFMCredentials = !credentialDraft.lastFMAPIKey.isEmpty && storedSecret?.isEmpty == false
-        lastFMUsername = await credentials.value(for: .lastFMUsername) ?? ""
+        await loadLastFMAccount()
         if !preferences.discordEnabled || (credentialDraft.discordApplicationID.isEmpty && !ReleaseConfiguration.hasDiscordConfiguration) {
             discordStatus = .disabled
         } else {
@@ -569,16 +657,7 @@ final class AppModel {
                 if preferences.lastFMEnabled && preferences.sendNowPlaying && allowsExternalPublishing
                     && scrobbleExclusionReason(for: session.track) == nil
                 {
-                    Task { [weak self] in
-                        guard let self else { return }
-                        let refusals = self.queue.accountRefusals
-                        do {
-                            try await self.lastFM.updateNowPlaying(session)
-                            guard refusals == self.queue.accountRefusals, self.preferences.lastFMEnabled else { return }
-                            self.lastFMStatus = .connected
-                            self.queue.accountWasAccepted()
-                        } catch { self.updateLastFMStatus(for: error) }
-                    }
+                    sendNowPlaying(session)
                 }
             case .updated(let session): show(session)
             // Reaching Last.fm's eligibility threshold marks the listen as ready, but
@@ -597,23 +676,55 @@ final class AppModel {
         }
     }
 
+    private func sendNowPlaying(_ session: PlaybackSession) {
+        // Only the newest song is worth announcing.
+        nowPlayingTask?.cancel()
+        let refusals = queue.accountRefusals
+        let generation = accountGeneration
+        nowPlayingTask = Task { [weak self, lastFM] in
+            do {
+                try await lastFM.updateNowPlaying(session) { [weak self] in
+                    guard let self else { return false }
+                    return generation == self.accountGeneration && self.latestSession?.id == session.id
+                        && self.preferences.lastFMEnabled && self.preferences.sendNowPlaying && self.allowsExternalPublishing
+                        && self.scrobbleExclusionReason(for: session.track) == nil
+                }
+                guard let self, generation == self.accountGeneration, refusals == self.queue.accountRefusals,
+                    self.preferences.lastFMEnabled
+                else { return }
+                self.lastFMStatus = .connected
+                self.queue.accountWasAccepted()
+            } catch {
+                guard let self, !Task.isCancelled, !(error is CancellationError), generation == self.accountGeneration,
+                    self.preferences.lastFMEnabled
+                else { return }
+                self.updateLastFMStatus(for: error)
+            }
+        }
+    }
+
     private func finalize(_ session: PlaybackSession, artworkData: Data?) {
         let wasApprovedAtEligibility = pendingScrobbleSessionIDs.remove(session.id) != nil
         let heldNote = heldScrobbles.removeValue(forKey: session.id)
         var session = session
+        var admitted: QueueAdmission?
         session.scrobbleNote = session.unscrobbledNote
         if session.outcome == .played, let note = scrobbleHold(for: session.track) {
             session.scrobbleNote = note
         } else if session.outcome == .played, !wasApprovedAtEligibility {
             session.scrobbleNote = heldNote ?? .heldWhenItQualified
         } else if session.outcome == .played {
-            let admission = queue.enqueue(session)
+            // Saved below, together with the play's row in History.
+            let admission = queue.admit(session)
             switch admission {
             case .accepted, .warning:
                 // Distinguish a play that entered the scrobble queue from one
                 // that stayed local. A rejected admission must remain `.played`
                 // because there is no durable record available to retry.
                 session.outcome = .queued
+                admitted = admission
+            case .notSaved:
+                session.scrobbleNote = .notSaved
             case .rejected:
                 session.scrobbleNote = .queueFull
             case .duplicate:
@@ -644,9 +755,19 @@ final class AppModel {
                 session.scrobbleNote = nil
             }
         }
+        let isSaved = store.record(session, artworkData: artworkData)
+        if let admitted {
+            if isSaved {
+                queue.processSoon(after: admitted)
+            } else {
+                // Not waiting safely. The next save that works, or the queue's next
+                // turn, tries again.
+                session.outcome = .played
+                session.scrobbleNote = .notSaved
+            }
+        }
         recentSessions.insert(session, at: 0)
         if recentSessions.count > 200 { recentSessions.removeLast() }
-        store.record(session, artworkData: artworkData)
     }
 
     /// Promotes the recent session matching a submitted queue record. Submission
@@ -712,6 +833,8 @@ final class AppModel {
         return queue.correct(id: id, title: title, artist: artist, album: album)
     }
     func clearListeningHistory() {
+        historyClears += 1
+        checkpoints?.forgetFinishedSessions()
         store.clearActivity()
         recentSessions.removeAll()
         Task {
@@ -726,7 +849,7 @@ final class AppModel {
     /// Looks for plays that only older copies of the database still hold.
     /// Nothing is added until the person confirms with `addRecoveredPlays()`.
     func findOlderPlays() async {
-        guard historyRecovery != .searching, let storeURL = store.storeURL else { return }
+        guard historyRecovery != .searching, !store.isTemporary, let storeURL = store.storeURL else { return }
         historyRecovery = .searching
         let legacy = try? PersistenceRecovery.legacyStoreURL()
         let found = await Task.detached(priority: .userInitiated) {
@@ -775,14 +898,25 @@ final class AppModel {
         if enabled {
             queue.resume()
             Task { await queue.process() }
+        } else {
+            nowPlayingTask?.cancel()
         }
+    }
+
+    /// Replaces local data with a backup. Waits for a play being sent right now, so
+    /// Last.fm's answer is never applied to the restored copy of it.
+    func restoreBackup(_ backup: AuraBackup) async throws {
+        try await queue.whileSuspended {
+            try BackupService.restore(backup, store: store, preferences: preferences)
+        }
+        backupWasRestored()
     }
 
     /// Brings the running app in line with settings and history that were just
     /// replaced from a backup.
     func backupWasRestored() {
         recentSessions.removeAll()
-        store.settleSentPlays()
+        store.settleWaitingPlays()
         schedulePrivacyExpiration()
         WidgetSnapshotService.publish(latestSnapshot, isPrivate: isPrivate)
         setLastFMEnabled(preferences.lastFMEnabled)
@@ -889,6 +1023,7 @@ final class AppModel {
     func setDemoModeEnabled(_ enabled: Bool) {
         guard demoModeEnabled != enabled else { return }
         demoModeEnabled = enabled
+        if enabled { nowPlayingTask?.cancel() }
         pendingScrobbleSessionIDs.removeAll()
         artworkTask?.cancel()
         setArtworkData(nil)
@@ -1033,10 +1168,18 @@ final class AppModel {
         } catch { persistenceRecoveryStatus = error.localizedDescription }
     }
 
+    /// Opens the app again only after this copy has exited, so two of them never
+    /// share the database. Gives up if it is still running after a minute.
+    static func relaunchArguments(waitingFor pid: Int32, opening path: String, with opener: String = "/usr/bin/open -n") -> [String] {
+        let script = "n=0; while kill -0 \"$1\" 2>/dev/null; do n=$((n+1)); [ $n -gt 600 ] && exit 1; sleep 0.1; done; \(opener) \"$2\""
+        return ["-c", script, "aura-restart", String(pid), path]
+    }
+
     func restartApplication() {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$1\"", "aura-restart", Bundle.main.bundlePath]
+        process.arguments = Self.relaunchArguments(
+            waitingFor: ProcessInfo.processInfo.processIdentifier, opening: Bundle.main.bundlePath)
         do {
             try process.run()
             NSApp.terminate(nil)
@@ -1196,7 +1339,7 @@ final class AppModel {
             case .some(let failure) where failure.needsReauthorization: .authorizationExpired
             case .transport: .offline
             // Last.fm asked for a pause. The connection itself is healthy.
-            case .retryLater: lastFMStatus
+            case .retryLater, .rateLimited, .withheld: lastFMStatus
             default: .failed(error.localizedDescription)
             }
         if lastFMStatus != next { lastFMStatus = next }
@@ -1208,7 +1351,7 @@ final class AppModel {
             return
         }
         let identity = track.identity
-        let result = await artwork.artworkResult(for: track, allowsCatalogSearch: allowsExternalPublishing)
+        let result = await artwork.artworkResult(for: track, allowsNetwork: allowsExternalPublishing)
         let data = result?.data
         guard !Task.isCancelled, snapshot.track?.identity == identity else { return }
         setArtworkData(data)

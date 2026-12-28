@@ -14,6 +14,8 @@ struct PlaybackResponsivenessTests {
         preferences.enabledPlaybackProviders = [.spotify]
         preferences.discordEnabled = false
         preferences.lastFMEnabled = false
+        // Covers are not downloaded in Private Mode.
+        preferences.privateMode = false
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let stalled = StalledCoverRequest()
@@ -150,5 +152,5 @@ private actor StalledCoverRequest {
 @MainActor
 private final class ResponsivenessNotificationDelivery: NotificationDelivering {
     func requestAuthorization() async -> Bool { false }
-    func deliver(identifier: String, title: String, body: String, section: DashboardSection) async {}
+    func deliver(identifier: String, title: String, body: String, section: DashboardSection) async -> Bool { true }
 }

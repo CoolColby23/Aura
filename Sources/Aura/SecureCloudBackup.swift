@@ -107,9 +107,13 @@ enum ICloudBackupStore {
         return try Data(contentsOf: url)
     }
 
-    static var isAvailable: Bool {
-        FileManager.default.url(forUbiquityContainerIdentifier: nil) != nil
-    }
+    /// Only a build signed for an iCloud container can reach iCloud Drive. Free,
+    /// ad-hoc signed builds never can, so they should not offer it.
+    static let isSupportedByBuild: Bool = {
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        let key = "com.apple.developer.ubiquity-container-identifiers" as CFString
+        return (SecTaskCopyValueForEntitlement(task, key, nil) as? [String])?.isEmpty == false
+    }()
 
     private static func backupDirectory() throws -> URL {
         guard let container = FileManager.default.url(forUbiquityContainerIdentifier: nil) else {

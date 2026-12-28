@@ -235,12 +235,14 @@ private struct SettingsPane: View {
 
     private func restorePendingBackup() {
         guard let pendingRestore else { return }
-        do {
-            try BackupService.restore(pendingRestore, store: model.store, preferences: model.preferences)
-            model.backupWasRestored()
-            dataStatus = "Backup restored. Last.fm stays off until you turn it back on."
-        } catch { dataStatus = error.localizedDescription }
         self.pendingRestore = nil
+        dataStatus = "Restoring…"
+        Task {
+            do {
+                try await model.restoreBackup(pendingRestore)
+                dataStatus = "Backup restored. Last.fm stays off until you turn it back on."
+            } catch { dataStatus = error.localizedDescription }
+        }
     }
 
     private func disconnectLastFM() {
@@ -703,24 +705,32 @@ private struct DataSettingsSections: View {
             )
         }
         Section {
-            SecureField("Passphrase", text: $cloudPassphrase, prompt: Text("At least 12 characters"))
-                .textContentType(.newPassword)
-            HStack {
-                Button("Back Up to iCloud", systemImage: "icloud.and.arrow.up") { createCloudBackup() }
-                Button("Restore from iCloud", systemImage: "icloud.and.arrow.down") { restoreCloudBackup() }
-                Spacer()
-                if cloudOperationInProgress { ProgressView().controlSize(.small) }
-            }
-            .disabled(cloudOperationInProgress || cloudPassphrase.count < 12)
-            if !cloudStatus.isEmpty {
-                Text(cloudStatus).font(.callout).foregroundStyle(.secondary)
+            if ICloudBackupStore.isSupportedByBuild {
+                SecureField("Passphrase", text: $cloudPassphrase, prompt: Text("At least 12 characters"))
+                    .textContentType(.newPassword)
+                HStack {
+                    Button("Back Up to iCloud", systemImage: "icloud.and.arrow.up") { createCloudBackup() }
+                    Button("Restore from iCloud", systemImage: "icloud.and.arrow.down") { restoreCloudBackup() }
+                    Spacer()
+                    if cloudOperationInProgress { ProgressView().controlSize(.small) }
+                }
+                .disabled(cloudOperationInProgress || cloudPassphrase.count < 12)
+                if !cloudStatus.isEmpty {
+                    Text(cloudStatus).font(.callout).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("Not available in this version of Aura. Back up to a file instead, and keep it wherever you like.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
         } header: {
             Text("Encrypted iCloud Backup")
         } footer: {
-            SettingsFootnote(
-                "Backups use authenticated AES-256-GCM encryption. Your passphrase is never stored and cannot be recovered. iCloud Drive requires an entitled Aura build."
-            )
+            if ICloudBackupStore.isSupportedByBuild {
+                SettingsFootnote(
+                    "Backups use authenticated AES-256-GCM encryption. Your passphrase is never stored and cannot be recovered."
+                )
+            }
         }
     }
 

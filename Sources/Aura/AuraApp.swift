@@ -15,6 +15,7 @@ struct AuraApp: App {
         // Music detection must not depend on a window: at login, Aura may run
         // for days with only its menu-bar icon.
         AppDelegate.startAfterLaunch = { opened.start() }
+        opened.openDashboard = { NSApp.openDashboardWindow() }
         // Quitting waits for this, so the play in progress is recorded first.
         AppDelegate.finishBeforeQuit = { await opened.finishShutdown() }
     }
@@ -23,14 +24,19 @@ struct AuraApp: App {
         let launchInDemoMode = CommandLine.arguments.contains("--demo")
         do {
             let store = try PersistenceStore()
+            // Plays captured while this database could not be opened. If they cannot
+            // be added now they stay where they are for the next launch.
+            do { try RecoverySession.merge(into: store) } catch {
+                store.log("persistence", "Plays from recovery mode are still separate: \(error.localizedDescription)")
+            }
             return AppModel(store: store, launchInDemoMode: launchInDemoMode)
         } catch {
             do {
-                let store = try PersistenceStore(inMemory: true)
+                let store = try RecoverySession.openStore(beside: PersistenceRecovery.defaultStoreURL())
                 let fallback = AppModel(store: store, launchInDemoMode: launchInDemoMode)
                 fallback.usingTemporaryStore = true
                 fallback.persistenceIssue =
-                    "Aura could not open its local database. It is running with temporary data so the original store remains untouched. \(Redactor.redact(error.localizedDescription))"
+                    "Aura could not open its local database. \(store.isInMemory ? "Plays are only kept until Aura quits." : "New plays are kept separately and added once it opens again.") The original database is untouched. \(Redactor.redact(error.localizedDescription))"
                 return fallback
             } catch {
                 fatalError("Aura could not create a recovery data store: \(Redactor.redact(error.localizedDescription))")
@@ -128,13 +134,30 @@ extension NSApplication {
         }
         activate(ignoringOtherApps: true)
     }
+
+    /// For notifications and Shortcuts, which have no scene to open a window from.
+    /// With every window closed, the app's own link makes SwiftUI create one.
+    func openDashboardWindow() {
+        if let dashboard = windows.first(where: { $0.identifier?.rawValue.contains("dashboard") == true && ($0.isVisible || $0.isMiniaturized) }) {
+            dashboard.makeKeyAndOrderFront(nil)
+        } else {
+            // Name this copy of Aura, in case another one also handles the link.
+            NSWorkspace.shared.open(
+                [AuraDeepLink.dashboardURL], withApplicationAt: Bundle.main.bundleURL, configuration: NSWorkspace.OpenConfiguration())
+        }
+        activate()
+    }
 }
 
 /// Deep links into the Mac app, such as `aura://now-playing` from the widget.
 enum AuraDeepLink: Equatable {
     static let scheme = "aura"
 
+    static let dashboardURL = URL(string: "aura://dashboard")!
+
     case nowPlaying
+    /// Shows the window on whichever page is already selected.
+    case dashboard
 
     init?(url: URL) {
         guard url.scheme?.lowercased() == Self.scheme else { return nil }
@@ -142,6 +165,7 @@ enum AuraDeepLink: Equatable {
         let target = (url.host() ?? url.path()).trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
         switch target {
         case "now-playing": self = .nowPlaying
+        case "dashboard": self = .dashboard
         default: return nil
         }
     }
@@ -161,6 +185,7 @@ private struct AuraDeepLinkHandler: ViewModifier {
                 case .nowPlaying:
                     model.commandPalettePresented = false
                     model.navigate(to: .nowPlaying)
+                case .dashboard: break
                 }
                 NSApp.showDashboard(using: openWindow)
             }

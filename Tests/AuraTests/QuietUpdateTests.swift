@@ -56,9 +56,9 @@ struct QuietUpdateTests {
                 await requests.add(request.url!)
                 return (Data(#"{"results":[]}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             })
-        #expect(await service.artworkResult(for: track(), allowsCatalogSearch: false) == nil)
+        #expect(await service.artworkResult(for: track(), allowsNetwork: false) == nil)
         #expect(await requests.urls.isEmpty)
-        _ = await service.artworkResult(for: track(), allowsCatalogSearch: true)
+        _ = await service.artworkResult(for: track(), allowsNetwork: true)
         #expect(await requests.urls.first?.host() == "itunes.apple.com")
     }
 
@@ -67,42 +67,19 @@ struct QuietUpdateTests {
         let root = URL(fileURLWithPath: "/tmp/aura-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let path = root.appendingPathComponent("discord-ipc-0").path
-        let listener = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        defer { Darwin.close(listener) }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let capacity = MemoryLayout.size(ofValue: address.sun_path)
-        withUnsafeMutablePointer(to: &address.sun_path.0) { target in path.withCString { _ = strncpy(target, $0, capacity) } }
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
-        #expect(bound == 0 && Darwin.listen(listener, 1) == 0)
-
+        let discord = try FakeDiscord(directory: root)
         let client = DiscordPresenceClient(applicationID: "1", runtimeRoots: [root.path])
         #expect(await client.probeAvailability())
-        let server = Darwin.accept(listener, nil, nil)
-        var isServerOpen = true
-        defer { if isServerOpen { Darwin.close(server) } }
-        func received() -> Int {
-            var buffer = [UInt8](repeating: 0, count: 65_536)
-            return max(0, Darwin.recv(server, &buffer, buffer.count, MSG_DONTWAIT))
-        }
-        #expect(received() > 0)
         for _ in 0..<5 { await client.clear() }
-        #expect(received() == 0)
+        #expect(discord.activities.isEmpty)
 
-        // More replies than a socket buffer holds: only a client that reads them
-        // lets the server keep writing.
-        _ = Darwin.fcntl(server, F_SETFL, O_NONBLOCK)
-        let reply = [UInt8](repeating: 1, count: 4_096)
+        // More than a socket buffer holds: only a client that reads it lets the
+        // server keep writing.
         for _ in 0..<64 {
-            #expect(Darwin.send(server, reply, reply.count, 0) > 0)
+            #expect(discord.sendFiller(bytes: 4_096))
             #expect(await client.probeAvailability())
         }
-        Darwin.close(server)
-        isServerOpen = false
-        Darwin.unlink(path)
+        discord.stop()
         #expect(await client.probeAvailability() == false)
     }
 

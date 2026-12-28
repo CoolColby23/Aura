@@ -36,6 +36,12 @@ private struct AuraProvider: TimelineProvider {
     /// Advances progress through the end of the song, then falls back to the empty
     /// state in case Aura is no longer running to say what came next.
     private func entries(for snapshot: WidgetSnapshot?, now: Date) -> [AuraEntry] {
+        if let snapshot, snapshot.state == "paused", !snapshot.isPrivate {
+            // Nobody may be left to say that a paused song was closed.
+            let end = snapshot.observedAt.addingTimeInterval(3_600)
+            guard end > now else { return [AuraEntry(date: now, snapshot: nil)] }
+            return [AuraEntry(date: now, snapshot: snapshot), AuraEntry(date: end, snapshot: nil)]
+        }
         guard let snapshot, snapshot.state == "playing", !snapshot.isPrivate else {
             return [AuraEntry(date: now, snapshot: snapshot)]
         }

@@ -20,6 +20,16 @@ struct SessionCheckpointStore: Sendable {
         return try? JSONDecoder().decode(Contents.self, from: data)
     }
 
+    /// Forgets ended plays. Called before their rows in History are deleted, so a
+    /// quit in between cannot bring a deleted play back.
+    func forgetFinishedSessions() {
+        guard var contents = load() else { return remove() }
+        contents.tracker.finished = []
+        // Only what follows the song in progress is still wanted.
+        remove()
+        if contents.tracker.active != nil { save(contents) }
+    }
+
     func save(_ contents: Contents) {
         var contents = contents
         contents.tracker.active = contents.tracker.active?.withoutArtworkReference

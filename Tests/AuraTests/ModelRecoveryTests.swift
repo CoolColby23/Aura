@@ -155,5 +155,5 @@ private final class ExpiredLoginProtocol: URLProtocol, @unchecked Sendable {
 @MainActor
 final class QuietDelivery: NotificationDelivering {
     func requestAuthorization() async -> Bool { false }
-    func deliver(identifier: String, title: String, body: String, section: DashboardSection) async {}
+    func deliver(identifier: String, title: String, body: String, section: DashboardSection) async -> Bool { true }
 }
