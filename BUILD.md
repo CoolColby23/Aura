@@ -23,6 +23,6 @@ The packager selects an available Apple Development certificate by its unique
 identity hash. Set `AURA_SIGNING_IDENTITY=-` for an ad-hoc preview, or set
 it to a specific certificate hash when several signing identities are present.
 
-CI preview builds are triggered on branches matching `preview/**` and on pull requests to `main`. They run tests, package a DMG, and upload it as a workflow artifact (not a GitHub Release).
+CI preview builds are triggered on pull requests to `main`. Pushing a branch does not start one until it has a pull request. They run tests, package a DMG, and upload it as a workflow artifact (not a GitHub Release).
 
 Production and pre-release GitHub Releases are created only from `v*` tags via `.github/workflows/release.yml`. See `CONTRIBUTING.md`.
