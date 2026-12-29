@@ -235,12 +235,18 @@ actor PlaybackSessionTracker {
         replacementState: PlaybackState?
     ) -> SessionOutcome {
         guard let session else { return .interrupted }
+        let outcome = Self.outcomeWhenCutOff(session)
+        if outcome == .interrupted, lastState == .playing, replacementState == .playing { return .skipped }
+        return outcome
+    }
+
+    /// How a play counts if nothing more is known about how it ended.
+    static func outcomeWhenCutOff(_ session: PlaybackSession) -> SessionOutcome {
         if session.eligibility == .eligible { return .played }
         // Apple Music stations and mixes report real songs with a length, so
         // flipping past one is a skip like any other.
         let isStationSong = session.track.isAppleMusicRadio && session.track.duration > 30
         if (session.track.isStream && !isStationSong) || !session.track.isScrobbleable { return .listened }
-        if lastState == .playing, replacementState == .playing { return .skipped }
         return .interrupted
     }
 }

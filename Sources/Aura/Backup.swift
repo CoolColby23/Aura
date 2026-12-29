@@ -47,6 +47,9 @@ struct QueueBackupRecord: Codable {
     let nextAttemptAt: Date
     let lastError: String?
     let state: String
+    /// Absent in backups from earlier versions, which kept neither.
+    var account: String?
+    var activityID: UUID?
 }
 
 struct PreferenceBackup: Codable, Equatable {
@@ -153,7 +156,7 @@ enum BackupService {
                 artist: record.artist, album: record.album, startedAt: record.startedAt,
                 duration: record.duration, attempts: record.attempts,
                 nextAttemptAt: record.nextAttemptAt, lastError: record.lastError.map(Redactor.redact),
-                state: record.stateRaw
+                state: record.stateRaw, account: record.account, activityID: record.activityID
             )
         }
         return AuraBackup(
@@ -168,8 +171,14 @@ enum BackupService {
             throw BackupError.unsupportedVersion(backup.formatVersion)
         }
         guard backup.formatVersion > 0 else { throw BackupError.invalidDocument }
+        for record in backup.activity {
+            // Sums and labels of these are shown as whole minutes.
+            for length in [record.duration, record.listeningTime].compactMap({ $0 }) {
+                guard abs(length) < 1e9 else { throw BackupError.invalidRecord("a play has an impossible length") }
+            }
+        }
         for record in backup.queue {
-            guard QueueState(rawValue: record.state) != nil, record.duration.isFinite, record.duration >= 0 else {
+            guard QueueState(rawValue: record.state) != nil, (0...TrackMetadata.longestDuration).contains(record.duration) else {
                 throw BackupError.invalidRecord("a queue state or duration is invalid")
             }
         }
@@ -177,8 +186,15 @@ enum BackupService {
 
     static func restore(_ backup: AuraBackup, store: PersistenceStore, preferences: Preferences) throws {
         try validate(backup)
-        if !store.isInMemory {
+        if !store.isTemporary {
             try writeAutomaticBackup(make(store: store, preferences: preferences))
+        } else if let storeURL = store.storeURL {
+            // Plays from recovery mode get a folder of their own, so they cannot push
+            // out a backup of the real database.
+            let current = try make(store: store, preferences: preferences)
+            if !current.activity.isEmpty || !current.queue.isEmpty {
+                try writeAutomaticBackup(current, in: recoveryBackupDirectory(storeURL: storeURL))
+            }
         }
         let context = store.context
         let oldActivity = try context.fetch(FetchDescriptor<ActivityRecord>())
@@ -190,6 +206,7 @@ enum BackupService {
             for value in backup.activity { context.insert(makeActivity(value)) }
             for value in backup.queue { context.insert(makeQueue(value)) }
             try context.save()
+            store.beginGeneration()
             apply(backup.preferences, to: preferences)
         } catch {
             context.rollback()
@@ -197,22 +214,39 @@ enum BackupService {
         }
     }
 
-    private static func writeAutomaticBackup(_ backup: AuraBackup) throws {
-        let base = try FileManager.default.url(
+    /// Outside the stand-in's own folder, which is deleted once its plays are merged.
+    static func recoveryBackupDirectory(storeURL: URL) -> URL {
+        storeURL.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Backups/Recovery Mode", isDirectory: true)
+    }
+
+    static func automaticBackupDirectory() throws -> URL {
+        try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask,
             appropriateFor: nil, create: true
         ).appendingPathComponent("Aura/Backups", isDirectory: true)
+    }
+
+    /// Keeps the two newest automatic backups. Any other file in the folder belongs
+    /// to the person and is left alone.
+    static func writeAutomaticBackup(_ backup: AuraBackup, in directory: URL? = nil) throws {
+        let base = try directory ?? automaticBackupDirectory()
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        let name = "automatic-\(Int(backup.createdAt.timeIntervalSince1970)).aurabackup"
+        let name = "automatic-\(Int(backup.createdAt.timeIntervalSince1970))-\(UUID().uuidString).aurabackup"
         try encode(backup).write(to: base.appendingPathComponent(name), options: .atomic)
         let existing = try FileManager.default.contentsOfDirectory(
             at: base, includingPropertiesForKeys: [.creationDateKey], options: .skipsHiddenFiles
-        ).filter { $0.pathExtension == "aurabackup" }.sorted {
+        ).filter { isAutomaticBackup($0.lastPathComponent) }.sorted {
             let lhs = (try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
             let rhs = (try? $1.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
             return lhs > rhs
         }
         for url in existing.dropFirst(2) { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// Exactly the names Aura writes: a time and, in newer versions, a unique suffix.
+    static func isAutomaticBackup(_ name: String) -> Bool {
+        name.wholeMatch(of: /automatic-\d+(-[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12})?\.aurabackup/) != nil
     }
 
     private static func makeActivity(_ value: ActivityBackupRecord) -> ActivityRecord {
@@ -254,6 +288,8 @@ enum BackupService {
         record.nextAttemptAt = value.nextAttemptAt
         record.lastError = value.lastError.map(Redactor.redact)
         record.stateRaw = value.state
+        record.account = value.account
+        record.activityID = value.activityID
         return record
     }
 

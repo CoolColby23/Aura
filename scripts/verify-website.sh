@@ -22,9 +22,14 @@ class SiteParser(HTMLParser):
         self.in_title = False
         self.description = None
         self.canonical = None
+        self.order = []
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
+        if tag == "nav":
+            self.order.append(values.get("id"))
+        if tag == "button" and "aria-controls" in values:
+            self.order.append(("controls", values["aria-controls"]))
         if "id" in values:
             self.ids.add(values["id"])
         for attribute in ("href", "src"):
@@ -55,6 +60,13 @@ if not parser.description:
     errors.append("index.html is missing a meta description")
 if not parser.canonical:
     errors.append("index.html is missing a canonical URL")
+
+# Tab must go from the menu button into the menu it opens.
+control, menu = ("controls", "primary-navigation"), "primary-navigation"
+if control not in parser.order or menu not in parser.order:
+    errors.append("the navigation menu or its button is missing")
+elif parser.order.index(control) > parser.order.index(menu):
+    errors.append("the menu button must come before the navigation it opens")
 
 for tag, attribute, value in parser.refs:
     if not value or value.startswith(("mailto:", "tel:", "data:")):

@@ -80,6 +80,15 @@ actor CredentialStore {
         values = updated
     }
 
+    /// Applies several changes in one write, so a login is never half stored.
+    /// A `nil` value removes the credential.
+    func update(_ changes: [Credential: String?]) throws {
+        var updated = values
+        for (credential, value) in changes { updated[credential.rawValue] = value?.isEmpty == false ? value : nil }
+        try Self.write(updated, to: fileURL)
+        values = updated
+    }
+
     private static func write(_ values: [String: String], to fileURL: URL) throws {
         let directory = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(

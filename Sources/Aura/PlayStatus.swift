@@ -17,6 +17,7 @@ enum ScrobbleNote: String, Codable, Sendable, CaseIterable {
     case missingDetails = "details"
     case queueFull = "full"
     case removed
+    case notSaved = "unsaved"
 
     var explanation: String {
         switch self {
@@ -35,6 +36,7 @@ enum ScrobbleNote: String, Codable, Sendable, CaseIterable {
         case .missingDetails: "Title or artist was missing"
         case .queueFull: "The waiting list was full"
         case .removed: "You removed it from Pending Plays"
+        case .notSaved: "Aura couldn’t save it to wait for Last.fm"
         }
     }
 

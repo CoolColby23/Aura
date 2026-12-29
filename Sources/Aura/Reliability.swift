@@ -52,6 +52,7 @@ enum IntegrationPolicy {
     static let lastFMTimeout: TimeInterval = 20
     static let artworkTimeout: TimeInterval = 8
     static let artworkDownloadLimit = 12_000_000
+    static let artworkPixelSideLimit = 8_192
     static let artworkMemoryEntries = 12
     static let artworkDiskEntries = 40
     /// Newest plays that keep a cover. History itself has no count limit.

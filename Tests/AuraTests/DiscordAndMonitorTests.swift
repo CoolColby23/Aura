@@ -284,7 +284,7 @@ struct ObservableStatusUpdateTests {
 @MainActor
 private final class StatusTestNotificationDelivery: NotificationDelivering {
     func requestAuthorization() async -> Bool { true }
-    func deliver(identifier: String, title: String, body: String, section: DashboardSection) async {}
+    func deliver(identifier: String, title: String, body: String, section: DashboardSection) async -> Bool { true }
 }
 
 private struct StubPlaybackProvider: PlaybackProvider {

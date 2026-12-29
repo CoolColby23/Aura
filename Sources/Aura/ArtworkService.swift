@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import ImageIO
 
 enum ArtworkSource: String, Sendable, Equatable {
     case memoryCache, diskCache, playerURL, localFile, embedded, appleMusic, appleCatalog, generatedPlaceholder
@@ -26,6 +27,28 @@ enum ArtworkLoadState: Sendable, Equatable {
     case idle, loading, available(ArtworkSource), unavailable
 }
 
+/// Downloads that stop as soon as they are larger than allowed, instead of being
+/// measured once all of it is in memory.
+enum ArtworkDownload {
+    static func data(for request: URLRequest, limit: Int, session: URLSession = .shared) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await session.bytes(for: request)
+        guard response.expectedContentLength <= Int64(limit) else {
+            bytes.task.cancel()
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        var data = Data()
+        if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
+        for try await byte in bytes {
+            data.append(byte)
+            guard data.count <= limit else {
+                bytes.task.cancel()
+                throw URLError(.dataLengthExceedsMaximum)
+            }
+        }
+        return (data, response)
+    }
+}
+
 actor ArtworkService {
     private let memoryLimit: Int
     private let diskLimit: Int
@@ -48,7 +71,7 @@ actor ArtworkService {
         directory: URL? = nil,
         clock: any AppClock = SystemAppClock(),
         fetch: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
-            try await URLSession.shared.data(for: $0)
+            try await ArtworkDownload.data(for: $0, limit: IntegrationPolicy.artworkDownloadLimit)
         }
     ) {
         self.memoryLimit = max(1, memoryLimit)
@@ -62,10 +85,10 @@ actor ArtworkService {
         await artworkResult(for: track)?.data
     }
 
-    /// - Parameter allowsCatalogSearch: Whether Apple's public catalog may be asked
-    ///   for a cover the player did not provide. The search includes the title,
-    ///   artist, and album, so callers turn it off in Private Mode.
-    func artworkResult(for track: TrackMetadata, allowsCatalogSearch: Bool = true) async -> ArtworkLoadResult? {
+    /// - Parameter allowsNetwork: Whether anything may be requested from outside this
+    ///   Mac. Both the player's cover address and a search of Apple's catalog reveal
+    ///   what is playing, so callers turn it off in Private Mode.
+    func artworkResult(for track: TrackMetadata, allowsNetwork: Bool = true) async -> ArtworkLoadResult? {
         guard !Task.isCancelled else { return nil }
         let generation = cacheGeneration
         let key = cacheKey(for: track.identity)
@@ -85,7 +108,7 @@ actor ArtworkService {
                 return ArtworkLoadResult(data: cleaned, source: .localFile)
             }
         case .remote(let sourceURL):
-            if shouldTryPlayerURL(sourceURL, key: key) {
+            if allowsNetwork, shouldTryPlayerURL(sourceURL, key: key) {
                 if let downloaded = await downloadedArtwork(from: sourceURL, for: track.identity) {
                     failedPlayerURLs.removeValue(forKey: key)
                     return ArtworkLoadResult(data: downloaded, source: .playerURL)
@@ -123,7 +146,7 @@ actor ArtworkService {
         }
 
         // Automatic fallback: fetch catalog artwork URL and download
-        if allowsCatalogSearch, let publicURL = await publicArtworkURL(for: track) {
+        if allowsNetwork, let publicURL = await publicArtworkURL(for: track) {
             guard !Task.isCancelled, generation == cacheGeneration else { return nil }
             if let downloaded = await downloadedArtwork(from: publicURL, for: track.identity) {
                 let source: ArtworkSource = Self.directPublicArtworkURL(for: track) == publicURL ? .playerURL : .appleCatalog
@@ -363,17 +386,28 @@ actor ArtworkService {
 
     static func isImage(_ data: Data) -> Bool { extractImageBytes(data) != nil }
 
+    /// A small file can describe an enormous picture. Reads only the header, so the
+    /// size is known before anything is decoded.
+    private static func isDrawable(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return false }
+        let limit = IntegrationPolicy.artworkPixelSideLimit
+        return (1...limit).contains(width) && (1...limit).contains(height) && NSImage(data: data) != nil
+    }
+
     static func extractImageBytes(_ data: Data) -> Data? {
-        if NSImage(data: data) != nil { return data }
+        if isDrawable(data) { return data }
         let pngHeader = Data([0x89, 0x50, 0x4E, 0x47])
         if let range = data.range(of: pngHeader) {
             let candidate = data.subdata(in: range.lowerBound..<data.count)
-            if NSImage(data: candidate) != nil { return candidate }
+            if isDrawable(candidate) { return candidate }
         }
         let jpegHeader = Data([0xFF, 0xD8, 0xFF])
         if let range = data.range(of: jpegHeader) {
             let candidate = data.subdata(in: range.lowerBound..<data.count)
-            if NSImage(data: candidate) != nil { return candidate }
+            if isDrawable(candidate) { return candidate }
         }
         return nil
     }

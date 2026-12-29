@@ -19,6 +19,10 @@ final class ScrobbleQueue {
     /// Reports how the connection itself is doing, separate from any one play.
     var onConnectionIssue: ((LastFMError) -> Void)?
 
+    /// The signed-in Last.fm account. New plays are kept for it, and only its own
+    /// plays are sent.
+    var account: () -> String? = { nil }
+
     /// Set when Last.fm refuses the account rather than a play. Submitting more
     /// plays cannot help until the person reconnects or asks for a retry.
     private(set) var isWaitingForAccount = false
@@ -26,6 +30,10 @@ final class ScrobbleQueue {
     private(set) var accountRefusals = 0
     private var consecutiveConnectionFailures = 0
     private var connectionPausedUntil = Date.distantPast
+    /// Last.fm asked for a pause. A manual retry does not shorten it.
+    private(set) var rateLimitedUntil = Date.distantPast
+    private var suspensions = 0
+    private var drainWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(store: PersistenceStore, client: any ScrobbleSubmitting, clock: any AppClock = SystemAppClock()) {
         self.store = store
@@ -37,18 +45,45 @@ final class ScrobbleQueue {
         self.init(store: store, client: client, clock: ClosureAppClock(now: now))
     }
 
+    /// Adds a play and saves it. Sending starts only once it is on disk.
     @discardableResult
     func enqueue(_ session: PlaybackSession) -> QueueAdmission {
-        let admission = store.enqueue(session, now: clock.now)
-        switch admission {
-        case .accepted: Task { await process() }
-        case .warning(let message):
-            onCapacity?(message)
-            Task { await process() }
-        case .rejected(let message): onCapacity?(message)
-        case .duplicate: break
-        }
+        let admission = store.enqueue(session, now: clock.now, account: account())
+        report(admission)
+        processSoon(after: admission)
         return admission
+    }
+
+    /// Adds a play without saving it, for a caller that saves its row in History
+    /// in the same transaction and then calls `processSoon(after:)`.
+    /// `owner` is the account it was played under, if not the one signed in now.
+    func admit(_ session: PlaybackSession, for owner: String? = nil) -> QueueAdmission {
+        let admission = store.admit(session, now: clock.now, account: owner ?? account())
+        report(admission)
+        return admission
+    }
+
+    func processSoon(after admission: QueueAdmission) {
+        switch admission {
+        case .accepted, .warning: Task { await process() }
+        case .duplicate, .rejected, .notSaved: break
+        }
+    }
+
+    private func report(_ admission: QueueAdmission) {
+        switch admission {
+        case .warning(let message), .rejected(let message): onCapacity?(message)
+        case .accepted, .duplicate, .notSaved: break
+        }
+    }
+
+    /// Holds the queue while `work` replaces the stored plays. A request already on
+    /// its way settles first, so its answer reaches the play it was about.
+    func whileSuspended<Result>(_ work: () throws -> Result) async rethrows -> Result {
+        suspensions += 1
+        defer { suspensions -= 1 }
+        while isProcessing { await withCheckedContinuation { drainWaiters.append($0) } }
+        return try work()
     }
 
     func start() {
@@ -119,13 +154,23 @@ final class ScrobbleQueue {
         // same persisted record multiple times and tripping Last.fm's rate limit.
         guard !isProcessing else { return }
         isProcessing = true
-        defer { isProcessing = false }
+        defer {
+            isProcessing = false
+            let waiters = drainWaiters
+            drainWaiters = []
+            waiters.forEach { $0.resume() }
+        }
+        guard suspensions == 0 else { return }
 
         // A successful row remains observable until the next drain so the UI can
         // render its terminal state before bounded cleanup removes it.
         store.deleteSubmittedScrobbles()
         let now = clock.now
-        guard canSubmit(), !isWaitingForAccount, now >= connectionPausedUntil else { return }
+        guard mayContinue, !isWaitingForAccount, now >= connectionPausedUntil, now >= rateLimitedUntil else { return }
+        // Sending something this Mac has no durable record of risks losing or repeating it.
+        guard store.isSaved() else { return }
+        let owner = account()
+        let generation = store.generation
         let descriptor = FetchDescriptor<ScrobbleRecord>(
             predicate: #Predicate { ($0.stateRaw == "pending" || $0.stateRaw == "retrying") && $0.nextAttemptAt <= now },
             sortBy: [SortDescriptor(\.startedAt)]
@@ -133,21 +178,29 @@ final class ScrobbleQueue {
         guard let records = try? store.context.fetch(descriptor) else { return }
         // Re-fetch each row after suspension: users can remove or reschedule
         // later rows while an earlier network request is in flight.
-        for id in records.map(\.id) {
-            guard !Task.isCancelled, canSubmit() else { break }
-            guard let record = storedRecord(id),
+        for id in records.filter({ $0.belongs(to: owner) }).map(\.id) {
+            guard !Task.isCancelled, mayContinue, LastFMAccount.isSame(account(), owner) else { break }
+            guard let record = storedRecord(id), record.belongs(to: owner),
                 (record.state == .pending || record.state == .retrying), record.nextAttemptAt <= clock.now
             else { continue }
             let duplicateKey = record.duplicateKey
-            let startedAt = record.startedAt
+            let activityID = record.activityID ?? store.activity(for: record)?.id
             record.state = .retrying
             do {
                 try await client.scrobble(
-                    title: record.title, artist: record.artist, album: record.album,
-                    duration: record.duration, startedAt: record.startedAt)
+                    ScrobbleSubmission(
+                        title: record.title, artist: record.artist, album: record.album,
+                        duration: record.duration, startedAt: record.startedAt, account: record.account),
+                    permit: { [weak self] in
+                        guard let self else { return false }
+                        return self.mayContinue && LastFMAccount.isSame(self.account(), owner) && self.storedRecord(id) != nil
+                    })
+                // The stored plays were replaced meanwhile. This answer is about a
+                // play that is no longer here, even if one looks just like it.
+                guard generation == store.generation else { return }
                 consecutiveConnectionFailures = 0
                 onSubmitted?(duplicateKey)
-                store.updateHistory(startedAt: startedAt, to: .submitted)
+                if let activityID { store.updateHistory(activityID: activityID, to: .submitted) }
                 guard let record = storedRecord(id) else {
                     store.save()
                     continue
@@ -155,8 +208,17 @@ final class ScrobbleQueue {
                 record.state = .submitted
                 record.lastError = nil
             } catch {
+                guard generation == store.generation else { return }
                 let failure = error as? LastFMError ?? .transport(Redactor.redact(error.localizedDescription))
-                let stopsDrain = failure.isAccountIssue || failure.isConnectionIssue
+                if failure == .withheld || error is CancellationError {
+                    // Never sent, so nothing about the play changes.
+                    // The person may simply have removed it while it waited its turn.
+                    guard let record = storedRecord(id) else { continue }
+                    record.state = .pending
+                    store.save()
+                    break
+                }
+                let stopsDrain = failure.isAccountIssue || failure.isConnectionIssue || failure.rateLimitDelay != nil
                 if failure.isAccountIssue {
                     isWaitingForAccount = true
                     accountRefusals += 1
@@ -170,12 +232,13 @@ final class ScrobbleQueue {
                         ScrobbleRetryPolicy.shared.nextDelaySeconds(attempt: consecutiveConnectionFailures))
                     connectionPausedUntil = clock.now.addingTimeInterval(pause)
                 }
-                if stopsDrain { onConnectionIssue?(failure) }
+                if let delay = failure.rateLimitDelay { rateLimitedUntil = clock.now.addingTimeInterval(delay) }
+                if failure.isAccountIssue || failure.isConnectionIssue { onConnectionIssue?(failure) }
                 guard let record = storedRecord(id) else {
                     if stopsDrain { break } else { continue }
                 }
                 apply(failure, to: record)
-                if record.state == .permanentlyFailed { store.updateHistory(startedAt: startedAt, to: .failed) }
+                if record.state == .permanentlyFailed { store.updateHistory(for: record, to: .failed) }
                 store.save()
                 if stopsDrain { break } else { continue }
             }
@@ -183,12 +246,20 @@ final class ScrobbleQueue {
         }
     }
 
+    private var mayContinue: Bool { suspensions == 0 && canSubmit() }
+
     private func apply(_ failure: LastFMError, to record: ScrobbleRecord) {
         record.lastError = failure.localizedDescription
         if failure.isAccountIssue {
             // The play is fine; the account is not. Leave its attempts alone so it
             // goes out as soon as Last.fm is connected again.
             record.state = .pending
+            return
+        }
+        if failure.rateLimitDelay != nil {
+            // Last.fm is slowing everything down, which says nothing about this play.
+            record.state = .pending
+            record.nextAttemptAt = rateLimitedUntil
             return
         }
         record.attempts += 1
@@ -222,10 +293,4 @@ final class ScrobbleQueue {
         let backoff = ScrobbleRetryPolicy.shared.nextDelaySeconds(attempt: record.attempts)
         record.nextAttemptAt = clock.now.addingTimeInterval(max(backoff, minimumDelay))
     }
-
-    func retryDate(attempts: Int, from date: Date) -> Date {
-        let delay = min(IntegrationPolicy.scrobbleRetryMaximum, pow(2, Double(min(max(attempts, 1), 11))) * 5)
-        return date.addingTimeInterval(delay)
-    }
-
 }

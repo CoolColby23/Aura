@@ -128,6 +128,7 @@ struct PersistenceRecoveryBanner: View {
 
 extension TimeInterval {
     var formattedDuration: String {
+        guard isFinite, self < 1e12 else { return "—" }
         let total = max(0, Int(self.rounded()))
         return String(format: "%d:%02d", total / 60, total % 60)
     }

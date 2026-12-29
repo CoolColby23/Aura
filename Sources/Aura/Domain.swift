@@ -37,6 +37,9 @@ enum ArtworkReference: Sendable, Hashable, Codable {
 }
 
 struct TrackMetadata: Sendable, Hashable, Codable {
+    /// Far beyond any real recording. Larger values are damaged data.
+    static let longestDuration: TimeInterval = 7 * 86_400
+
     let identity: TrackIdentity
     let title: String
     let artist: String
@@ -56,12 +59,15 @@ struct TrackMetadata: Sendable, Hashable, Codable {
         self.title = title
         self.artist = artist
         self.album = album
-        self.duration = duration
+        self.duration = Self.usableDuration(duration)
         self.source = source
         self.appleMusicURL = appleMusicURL
         self.artworkReference = artworkReference
         self.platform = platform
     }
+
+    /// Zero means unknown. Players can report nonsense, including infinity.
+    static func usableDuration(_ value: TimeInterval) -> TimeInterval { (0...longestDuration).contains(value) ? value : 0 }
 
     private enum CodingKeys: String, CodingKey {
         case identity, title, artist, album, duration, source, appleMusicURL, artworkReference, platform
@@ -73,7 +79,7 @@ struct TrackMetadata: Sendable, Hashable, Codable {
         title = try values.decode(String.self, forKey: .title)
         artist = try values.decode(String.self, forKey: .artist)
         album = try values.decodeIfPresent(String.self, forKey: .album)
-        duration = try values.decode(TimeInterval.self, forKey: .duration)
+        duration = Self.usableDuration(try values.decode(TimeInterval.self, forKey: .duration))
         source = try values.decode(TrackSource.self, forKey: .source)
         appleMusicURL = try values.decodeIfPresent(URL.self, forKey: .appleMusicURL)
         artworkReference = try values.decodeIfPresent(ArtworkReference.self, forKey: .artworkReference)
@@ -413,12 +419,35 @@ protocol PresencePublishing: Sendable {
     func clear() async
 }
 protocol Scrobbling: Sendable {
-    func updateNowPlaying(_ session: PlaybackSession) async throws
+    func updateNowPlaying(_ session: PlaybackSession, permit: @escaping SendPermit) async throws
     func enqueueScrobble(_ session: PlaybackSession) async
+}
+
+/// Whether something may still be sent. Asked again right before it goes out,
+/// because sharing can be turned off while a request waits its turn.
+typealias SendPermit = @MainActor @Sendable () -> Bool
+
+struct ScrobbleSubmission: Sendable, Equatable {
+    let title: String
+    let artist: String
+    let album: String?
+    let duration: Double
+    let startedAt: Date
+    /// The account it must go to. Never sent with anyone else's login.
+    let account: String?
 }
 
 protocol ScrobbleSubmitting: Sendable {
     func scrobble(title: String, artist: String, album: String?, duration: Double, startedAt: Date) async throws
+    /// Sends the play, or throws `LastFMError.withheld` when it may no longer go out.
+    func scrobble(_ play: ScrobbleSubmission, permit: @escaping SendPermit) async throws
+}
+
+extension ScrobbleSubmitting {
+    func scrobble(_ play: ScrobbleSubmission, permit: @escaping SendPermit) async throws {
+        guard await permit() else { throw LastFMError.withheld }
+        try await scrobble(title: play.title, artist: play.artist, album: play.album, duration: play.duration, startedAt: play.startedAt)
+    }
 }
 
 extension String {

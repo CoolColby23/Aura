@@ -106,7 +106,7 @@ struct PlayStatusTests {
         store.enqueue(play)
         let id = try #require(try store.context.fetch(FetchDescriptor<ScrobbleRecord>()).first?.id)
         store.removeScrobble(id: id)
-        store.updateHistory(startedAt: play.startedAt, to: .submitted)
+        store.updateHistory(activityID: play.id, to: .submitted)
         #expect(try row(store).status == .scrobbled)
     }
 
@@ -117,20 +117,21 @@ struct PlayStatusTests {
                 id: UUID(), title: "Song", artist: "Artist", album: nil, startedAt: .now, outcomeRaw: "queued", persistentID: nil,
                 duration: 200, trackDuration: 200, listenedTime: 120, finalizedAt: nil, platformRaw: nil)
         ])
-        #expect(try row(store).status == .scrobbled)
+        #expect(try row(store).status == .unknown)
     }
 
-    @Test func playsSentByEarlierVersionsStopWaiting() throws {
+    /// Nothing proves Last.fm accepted them, so they must not claim it.
+    @Test func waitingPlaysWithoutAQueueEntryBecomeUnknown() throws {
         let store = try PersistenceStore(inMemory: true)
         let sent = session(track("Sent"), startedAt: .now.addingTimeInterval(-900), outcome: .queued)
         let waiting = session(track("Waiting"), outcome: .queued)
         store.record(sent)
         store.record(waiting)
         store.enqueue(waiting)
-        #expect(store.settleSentPlays() == 1)
+        #expect(store.settleWaitingPlays() == 1)
         let rows = try store.context.fetch(FetchDescriptor<ActivityRecord>(sortBy: [SortDescriptor(\.startedAt)]))
-        #expect(rows.map(\.status) == [.scrobbled, .waiting])
-        #expect(store.settleSentPlays() == 0)
+        #expect(rows.map(\.status) == [.unknown, .waiting])
+        #expect(store.settleWaitingPlays() == 0)
     }
 
     @Test func aResumedPlayKeepsWhatAlreadyHappened() throws {
@@ -270,7 +271,7 @@ struct ScrobbleExclusionTests {
 
 private final class SilentDelivery: NotificationDelivering {
     func requestAuthorization() async -> Bool { false }
-    func deliver(identifier: String, title: String, body: String, section: DashboardSection) async {}
+    func deliver(identifier: String, title: String, body: String, section: DashboardSection) async -> Bool { true }
 }
 
 @Suite("TIDAL")

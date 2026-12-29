@@ -241,13 +241,20 @@ enum HistoryCSVExporter {
             let listenedTime = record.listenedTime.map { String($0) } ?? ""
             let fields: [String] = [
                 "1", record.id.uuidString, formatter.string(from: record.startedAt),
-                record.finalizedAt.map(formatter.string) ?? "", record.title, record.artist,
-                record.album ?? "", record.platformRaw ?? "Unknown platform", record.outcomeLabel,
-                duration, listenedTime, record.persistentID ?? "",
+                record.finalizedAt.map(formatter.string) ?? "", text(record.title), text(record.artist),
+                text(record.album ?? ""), text(record.platformRaw ?? "Unknown platform"), record.outcomeLabel,
+                duration, listenedTime, text(record.persistentID ?? ""),
             ]
             rows.append(fields.map { csvField($0) }.joined(separator: ","))
         }
         return rows.joined(separator: "\n") + "\n"
+    }
+
+    /// Spreadsheets run a cell that starts like a formula, and song details come from
+    /// the player. A leading apostrophe makes them read it as text.
+    private static func text(_ value: String) -> String {
+        guard let first = value.unicodeScalars.first, "=+-@\t\r\n".unicodeScalars.contains(first) else { return value }
+        return "'" + value
     }
 
     private static func csvField(_ value: String) -> String {

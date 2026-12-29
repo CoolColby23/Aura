@@ -539,35 +539,14 @@ struct DiscordPresenceTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("stale".utf8).write(to: directory.appendingPathComponent("discord-ipc-0"))
-        let path = directory.appendingPathComponent("discord-ipc-1").path
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        #expect(fd >= 0)
-        defer { Darwin.close(fd) }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let pathCapacity = MemoryLayout.size(ofValue: address.sun_path)
-        withUnsafeMutablePointer(to: &address.sun_path.0) { destination in
-            path.withCString { source in _ = Darwin.strncpy(destination, source, pathCapacity) }
-        }
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        #expect(bound == 0)
-        #expect(Darwin.listen(fd, 1) == 0)
+        let discord = try FakeDiscord(directory: directory, slot: 1)
+        defer { discord.stop() }
         let client = DiscordPresenceClient(applicationID: "test", runtimeRoots: [directory.path])
         #expect(await client.probeAvailability())
-        #expect(await client.socketPath == path)
-        let accepted = Darwin.accept(fd, nil, nil)
-        #expect(accepted >= 0)
-        defer { Darwin.close(accepted) }
+        #expect(await client.socketPath == discord.path)
         // A second idle probe must reuse the accepted connection.
-        _ = Darwin.fcntl(fd, F_SETFL, O_NONBLOCK)
         #expect(await client.probeAvailability())
-        let unexpected = Darwin.accept(fd, nil, nil)
-        #expect(unexpected == -1)
-        if unexpected >= 0 { Darwin.close(unexpected) }
+        #expect(discord.connections == 1)
         await client.disconnect()
     }
 
@@ -772,9 +751,8 @@ struct AdditionalPlaybackPlatformTests {
         #expect(PlaybackMonitor.parseSpotify("playing\(separator)Incomplete") == nil)
     }
 
-    @Test func sourceSelectionPrefersPlayingAndRecoversAfterProviderLoss() throws {
+    @Test func sourceSelectionPrefersPlayingAndRecoversAfterProviderLoss() async throws {
         let now = Date(timeIntervalSince1970: 1_000)
-        let stopped = PlaybackSnapshot(track: nil, state: .stopped, position: 0, observedAt: now, confidence: .high)
         let spotifyValue = ["playing", "Track", "Artist", "Album", "180000", "10", "spotify:track:abc", "spotify:track:abc"].joined(separator: separator)
         let spotify = try #require(PlaybackMonitor.parseSpotify(spotifyValue, observedAt: now))
         let youtubeData = Data(
@@ -783,17 +761,28 @@ struct AdditionalPlaybackPlatformTests {
         let parsedYouTube = try YTMDesktopClient.parseSnapshot(youtubeData, observedAt: now)
         let youtube = try #require(parsedYouTube)
 
-        #expect(PlaybackSourceSelector.select(music: stopped, spotify: spotify, youtube: youtube, tidal: nil).track?.platform == .spotify)
-        #expect(PlaybackSourceSelector.select(music: stopped, spotify: nil, youtube: youtube, tidal: nil).track?.platform == .youtubeMusic)
-        #expect(PlaybackSourceSelector.select(music: stopped, spotify: nil, youtube: nil, tidal: nil).state == .stopped)
+        let coordinator = PlaybackCoordinator()
+        func select(_ spotify: PlaybackSnapshot?, _ youtube: PlaybackSnapshot?) async -> PlaybackSnapshot {
+            await coordinator.select([
+                .init(provider: .appleMusic, playback: nil, health: .inactive, observedAt: now),
+                .init(provider: .spotify, playback: spotify, health: spotify == nil ? .inactive : .available, observedAt: now),
+                .init(provider: .youtubeMusic, playback: youtube, health: youtube == nil ? .inactive : .available, observedAt: now),
+            ])
+        }
+        #expect(await select(spotify, youtube).track?.platform == .spotify)
+        #expect(await select(nil, youtube).track?.platform == .youtubeMusic)
+        #expect(await select(nil, nil).state == .stopped)
     }
 
-    @Test func permissionFailureDoesNotMaskAnotherPlayingProvider() throws {
+    @Test func permissionFailureDoesNotMaskAnotherPlayingProvider() async throws {
         let now = Date(timeIntervalSince1970: 1_000)
-        let deniedMusic = PlaybackSnapshot(track: nil, state: .stopped, position: 0, observedAt: now, confidence: .low)
         let spotifyValue = ["playing", "Track", "Artist", "Album", "180000", "10", "spotify:track:abc", "spotify:track:abc"].joined(separator: separator)
         let spotify = try #require(PlaybackMonitor.parseSpotify(spotifyValue, observedAt: now))
-        #expect(PlaybackSourceSelector.select(music: deniedMusic, spotify: spotify, youtube: nil, tidal: nil).track?.platform == .spotify)
+        let selected = await PlaybackCoordinator().select([
+            .init(provider: .appleMusic, playback: nil, health: .permissionRequired, observedAt: now),
+            .init(provider: .spotify, playback: spotify, health: .available, observedAt: now),
+        ])
+        #expect(selected.track?.platform == .spotify)
     }
 
     @Test func parsesYTMDesktopCompanionState() throws {
@@ -985,7 +974,7 @@ struct LastFMTransportTests {
         do {
             try await client.scrobble(title: "Track", artist: "Artist", album: nil, duration: 180, startedAt: .now)
             Issue.record("Expected the rate limit to defer the scrobble")
-        } catch LastFMError.retryLater(_, let delay) {
+        } catch LastFMError.rateLimited(_, let delay) {
             #expect(delay == (["180": 180.0, "86400": 300, "-1": 5][header] ?? 30))
         }
     }
@@ -1304,7 +1293,10 @@ struct PreferencesAndNotificationTests {
 private final class FakeNotificationDelivery: NotificationDelivering {
     var sections: [DashboardSection] = []
     func requestAuthorization() async -> Bool { true }
-    func deliver(identifier: String, title: String, body: String, section: DashboardSection) async { sections.append(section) }
+    func deliver(identifier: String, title: String, body: String, section: DashboardSection) async -> Bool {
+        sections.append(section)
+        return true
+    }
 }
 
 @Suite("Security")
@@ -1733,12 +1725,9 @@ struct PersistenceAndQueueTests {
         #expect(record.lastError == nil)
     }
 
-    @Test func retryBackoffIsDeterministicAndCapped() throws {
-        let store = try PersistenceStore(inMemory: true)
-        let queue = ScrobbleQueue(store: store, client: SuccessfulSubmitter())
-        let start = Date(timeIntervalSince1970: 1_000)
-        #expect(queue.retryDate(attempts: 1, from: start).timeIntervalSince(start) == 10)
-        #expect(queue.retryDate(attempts: 99, from: start).timeIntervalSince(start) == 3_600)
+    @Test func retryBackoffIsDeterministicAndCapped() {
+        #expect(ScrobbleRetryPolicy.shared.nextDelaySeconds(attempt: 1) == 10)
+        #expect(ScrobbleRetryPolicy.shared.nextDelaySeconds(attempt: 99) == 3_600)
     }
 
     @Test func expiredAuthorizationHoldsPlaysUntilTheAccountIsReconnected() async throws {
@@ -1852,7 +1841,7 @@ struct PersistenceAndQueueTests {
             switch store.enqueue(value) {
             case .accepted, .warning, .duplicate:
                 break
-            case .rejected:
+            case .rejected, .notSaved:
                 Issue.record("expected pending queue admission before hard limit")
                 return
             }
@@ -2303,7 +2292,7 @@ struct PersistenceRecoveryTests {
         #expect(second.backupURL == nil)
 
         try Data("damaged".utf8).write(to: store)
-        try PersistenceRecovery.restoreLatestBackup(storeURL: store)
+        try PersistenceRecovery.restoreLatestBackup(storeURL: store, validate: { _ in })
         #expect(try String(contentsOf: store, encoding: .utf8) == "legacy-main")
         let failedRoot = store.deletingLastPathComponent().appendingPathComponent("FailedStores")
         #expect(try FileManager.default.contentsOfDirectory(atPath: failedRoot.path).count == 1)

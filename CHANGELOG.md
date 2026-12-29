@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+### Keeping your history safe
+
+- Restoring a database backup checks the backup first, and a restore that is interrupted no longer leaves a mix of old and new files.
+- If Aura can't open its database, new plays are kept in a separate file and added once the database opens again. They used to be lost when Aura quit.
+- A play that couldn't be saved is no longer shown as waiting for Last.fm.
+- Clearing history can no longer bring back a play that had just ended.
+- Automatic backups no longer delete other backup files you put in the same folder.
+- Restarting from recovery waits for Aura to quit completely before opening it again.
+
+### Last.fm
+
+- Waiting plays remember which Last.fm account they are for and are only sent to that account. Plays that were already waiting before this update stay on hold until you confirm them in Pending Plays.
+- Turning on Private Mode, turning off Last.fm or signing out stops plays and Now Playing updates that are about to be sent.
+- Canceling a sign-in or disconnecting can no longer be undone by a late answer from Last.fm, and the previous account's plays no longer appear afterward.
+- When Last.fm asks Aura to slow down, all plays wait instead of each one counting as failed.
+- Older plays marked as waiting that are no longer in the queue show as Played, because Aura can't tell whether they reached Last.fm.
+- Restoring a backup waits for a play that is being sent.
+- Players that report an impossible track length no longer crash Aura.
+
+### Discord, artwork and players
+
+- Discord shows as connected only after it accepts an update, and Aura shows the reason when Discord refuses one.
+- Private Mode no longer downloads covers from the internet.
+- Very large cover images are refused before they are loaded.
+- A music app that is slow to answer no longer delays the one that is playing, and short songs are no longer missed when Aura is busy.
+
+### Other fixes
+
+- Notifications that macOS didn't accept are tried again.
+- Notifications and Shortcuts open the Aura window even when it is closed.
+- The widget stops showing a paused song after an hour.
+- Exported history can't run as formulas in a spreadsheet.
+- Encrypted iCloud Backup is no longer offered in versions of Aura that can't use iCloud Drive.
+
 ## 2.0.2 - 2026-12-26
 
 ### Counting plays

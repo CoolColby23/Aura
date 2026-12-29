@@ -59,7 +59,7 @@ enum HistoryRecovery {
     }
 
     private static func read(_ url: URL) throws -> [RecoveredPlay] {
-        let schema = Schema(versionedSchema: AuraSchemaV1.self)
+        let schema = Schema(versionedSchema: AuraSchemaV2.self)
         let container = try ModelContainer(
             for: schema, migrationPlan: AuraMigrationPlan.self,
             configurations: ModelConfiguration("AuraRecovery", schema: schema, url: url))
@@ -103,7 +103,7 @@ extension PersistenceStore {
             context.rollback()
             throw error
         }
-        // Older copies marked every sent play as waiting.
-        settleSentPlays()
+        // Older copies marked every play as waiting.
+        settleWaitingPlays()
     }
 }

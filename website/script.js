@@ -3,9 +3,12 @@ const menuButton = document.querySelector('.menu-button');
 
 if (header && menuButton) {
   const setMenuOpen = (open) => {
+    // Hiding the links would drop keyboard focus back to the top of the page.
+    const hidesFocus = !open && header.querySelector('nav').contains(document.activeElement);
     header.classList.toggle('open', open);
     menuButton.setAttribute('aria-expanded', String(open));
     menuButton.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
+    if (hidesFocus && menuButton.offsetParent) menuButton.focus();
   };
 
   menuButton.addEventListener('click', () => {
