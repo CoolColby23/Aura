@@ -61,7 +61,7 @@ struct QueueView: View {
         let visible = visibleRecords
         let blocked = queued.count { $0.state == .permanentlyFailed }
         let sharedError = blocked > 0 ? commonError(in: queued) : nil
-        let held = model.heldScrobbleOwners(in: queued).map(HeldPlays.init)
+        let held = model.heldScrobbleOwners(in: queued)
         AuraPage(title: "Pending Plays", subtitle: subtitle(queued: queued, blocked: blocked)) {
             if !queued.isEmpty {
                 Button("Retry All", systemImage: "arrow.clockwise") { confirmingRetryAll = true }
@@ -157,12 +157,12 @@ struct QueueView: View {
             Text("This clears each play's backoff and error, including plays that previously stopped retrying.")
         }
         .confirmationDialog(
-            pendingTransfer.map { "Send \($0.countText) to \(model.lastFMUsername)?" } ?? "",
+            pendingTransfer.map { "Send \($0.countText) to \($0.account)?" } ?? "",
             isPresented: Binding(get: { pendingTransfer != nil }, set: { if !$0 { pendingTransfer = nil } }),
             titleVisibility: .visible,
             presenting: pendingTransfer
         ) { plays in
-            Button("Send to \(model.lastFMUsername)") { Task { await model.sendHeldScrobbles(from: plays.owner) } }
+            Button("Send to \(plays.account)") { Task { await model.sendHeldScrobbles(plays) } }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("They are added to that Last.fm profile. Aura can’t move or remove them afterward.")
@@ -313,6 +313,11 @@ struct HeldPlays: Identifiable, Equatable {
     /// `nil` when the plays were queued before Aura kept track of accounts.
     let owner: String?
     let count: Int
+    /// What the person is shown and confirms: the signed-in account, these plays,
+    /// and the stored data they came from.
+    var account = ""
+    var recordIDs: Set<UUID> = []
+    var generation = 0
     var id: String { owner?.lowercased() ?? "" }
 
     var countText: String { "\(count) \(count == 1 ? "play" : "plays")" }

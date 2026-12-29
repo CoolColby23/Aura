@@ -711,10 +711,12 @@ final class PersistenceStore {
     /// Assigns waiting plays from one owner to another account, after the person
     /// has said that is where they belong.
     @discardableResult
-    func reassignScrobbles(from owner: String?, to account: String, now: Date = .now) -> Int {
+    func reassignScrobbles(from owner: String?, to account: String, only ids: Set<UUID>? = nil, now: Date = .now) -> Int {
         let submittedRaw = QueueState.submitted.rawValue
         let descriptor = FetchDescriptor<ScrobbleRecord>(predicate: #Predicate { $0.stateRaw != submittedRaw })
-        guard let records = try? context.fetch(descriptor).filter({ $0.belongs(to: owner) }), !records.isEmpty else { return 0 }
+        guard let waiting = try? context.fetch(descriptor) else { return 0 }
+        let records = waiting.filter { $0.belongs(to: owner) && ids?.contains($0.id) != false }
+        guard !records.isEmpty else { return 0 }
         for record in records {
             record.account = account
             if record.state != .permanentlyFailed { record.nextAttemptAt = now }

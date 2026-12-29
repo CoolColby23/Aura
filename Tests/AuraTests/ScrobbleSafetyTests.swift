@@ -383,7 +383,7 @@ struct AccountChangeTests {
         #expect(await log.bodies.isEmpty)
         let held = model.heldScrobbleOwners(in: try store.context.fetch(FetchDescriptor<ScrobbleRecord>()))
         #expect(held.count == 1 && held.first?.owner == nil && held.first?.count == 1)
-        await model.sendHeldScrobbles(from: nil)
+        await model.sendHeldScrobbles(try #require(held.first))
         try await wait("the play") { await log.bodies.count == 1 }
         await model.finishShutdown()
     }
@@ -397,13 +397,19 @@ struct AccountChangeTests {
         let store = try PersistenceStore(inMemory: true)
         let model = try model(ScriptedWeb.session { _, _ in (500, [:], Data()) }, credentials: credentials, store: store)
         model.lastFMUsername = "tester"
-        let before = session("Before", startedAt: .now.addingTimeInterval(-200))
+        let before = session("Before")
+        await model.handle([.started(before)], finalizedArtworkData: nil)
+        // Seen before the switch, but only looked at after it.
+        let late = session("Late", startedAt: .now.addingTimeInterval(1)), seen = Date.now
         model.lastFMUsername = ""
         model.lastFMUsername = "someone"
-        let after = session("After", startedAt: .now.addingTimeInterval(1))
-        for play in [before, after] { await model.handle([.eligible(play), .finalized(play)], finalizedArtworkData: nil) }
+        // A seek can make a new song look as if it started before the switch.
+        let after = session("After", startedAt: .now.addingTimeInterval(-300))
+        await model.handle([.eligible(before), .finalized(before)], finalizedArtworkData: nil)
+        await model.handle([.eligible(late), .finalized(late)], finalizedArtworkData: nil, observedAt: seen)
+        await model.handle([.eligible(after), .finalized(after)], finalizedArtworkData: nil)
         let owners = Dictionary(uniqueKeysWithValues: try rows(store).map { ($0.title, $0.account) })
-        #expect(owners == ["Before": "tester", "After": "someone"])
+        #expect(owners == ["Before": "tester", "Late": "tester", "After": "someone"])
         await model.finishShutdown()
     }
 
@@ -419,12 +425,44 @@ struct AccountChangeTests {
         model.start()
         try await wait("the request") { await latch.arrivals > 0 }
         model.lastFMUsername = "someone"
-        let handover = Task { await model.sendHeldScrobbles(from: "tester") }
+        let held = try #require(model.heldScrobbleOwners(in: try rows(store)).first)
+        let handover = Task { await model.sendHeldScrobbles(held) }
+        // Not part of what was confirmed, so it stays where it is.
+        store.enqueue(session("Newer", startedAt: .now.addingTimeInterval(-900)), account: "tester")
         try await Task.sleep(for: .milliseconds(50))
-        #expect(try rows(store).first?.account == "tester")
         await latch.open()
         await handover.value
         #expect(try rows(store).allSatisfy { $0.account == "tester" })
+        await model.finishShutdown()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func heldPlaysOnlyGoToTheAccountThatWasConfirmed() async throws {
+        let credentials = try await signedIn()
+        let store = try PersistenceStore(inMemory: true)
+        store.enqueue(session(), account: "tester")
+        let model = try model(ScriptedWeb.session { _, _ in (500, [:], Data()) }, credentials: credentials, store: store)
+        model.lastFMUsername = "someone"
+        let held = try #require(model.heldScrobbleOwners(in: try rows(store)).first)
+        model.lastFMUsername = "third"
+        await model.sendHeldScrobbles(held)
+        #expect(try rows(store).first?.account == "tester")
+        model.lastFMUsername = "someone"
+        store.beginGeneration()
+        await model.sendHeldScrobbles(held)
+        #expect(try rows(store).first?.account == "tester")
+        await model.finishShutdown()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func playsThatCannotBeSavedAnywhereAreNotSent() async throws {
+        let credentials = try await signedIn()
+        let store = try PersistenceStore(inMemory: true)
+        let model = try model(ScriptedWeb.session { _, _ in (500, [:], Data()) }, credentials: credentials, store: store)
+        model.usingTemporaryStore = true
+        model.lastFMUsername = "tester"
+        let play = session()
+        await model.handle([.eligible(play), .finalized(play)], finalizedArtworkData: nil)
+        #expect(try rows(store).isEmpty)
+        #expect(model.recentSessions.first?.scrobbleNote == .notSaved)
         await model.finishShutdown()
     }
 

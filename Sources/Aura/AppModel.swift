@@ -47,6 +47,8 @@ final class AppModel {
     }
     /// Accounts used earlier while Aura has been running, and when each one ended.
     @ObservationIgnored private var earlierAccounts: [(name: String, until: Date)] = []
+    /// The account in use when each play now under way was first seen.
+    @ObservationIgnored private var sessionOwners: [UUID: String] = [:]
     var hasStoredLastFMCredentials = false
     var artworkData: Data?
     var artworkImage: NSImage?
@@ -186,7 +188,8 @@ final class AppModel {
         queue.account = { [weak self] in self?.signedInAccount }
         queue.canSubmit = { [weak self] in
             guard let self else { return false }
-            return self.started && self.signedInAccount != nil && self.preferences.lastFMEnabled && self.allowsExternalPublishing
+            return self.started && !self.keepsPlaysOnlyInMemory && self.signedInAccount != nil
+                && self.preferences.lastFMEnabled && self.allowsExternalPublishing
         }
         queue.onCapacity = { [weak self] message in
             Task { @MainActor in
@@ -244,7 +247,7 @@ final class AppModel {
                 if musicStatus != nextMusicStatus { musicStatus = nextMusicStatus }
                 await handle(
                     await tracker.ingest(value),
-                    finalizedArtworkData: endedArtworkData
+                    finalizedArtworkData: endedArtworkData, observedAt: value.observedAt
                 )
                 await saveCheckpointIfNeeded(force: changedTrack)
                 // Publish the new metadata immediately. Artwork is allowed to arrive in a
@@ -472,11 +475,16 @@ final class AppModel {
     /// The account whose plays may be sent, once its name has been loaded.
     private var signedInAccount: String? { lastFMUsername.isEmpty ? nil : lastFMUsername }
 
-    /// Whose play this is: the account in use when it started, even if another one
-    /// signed in before it ended.
-    private func owner(of session: PlaybackSession) -> String? {
-        earlierAccounts.first { session.startedAt < $0.until }?.name ?? signedInAccount
+    /// Remembers whose play this is, so it stays theirs even if another account signs
+    /// in before it ends. Goes by when it was seen: the start time is worked out from
+    /// the player's position, which a seek can move.
+    private func rememberOwner(of session: PlaybackSession, seenAt date: Date) {
+        guard sessionOwners[session.id] == nil else { return }
+        sessionOwners[session.id] = earlierAccounts.first { date < $0.until }?.name ?? signedInAccount
     }
+
+    /// No disk to save to. Nothing is sent then, as no record of it would last.
+    private var keepsPlaysOnlyInMemory: Bool { usingTemporaryStore && store.isInMemory }
 
     private func loadLastFMAccount() async {
         lastFMUsername = await credentials.value(for: .lastFMUsername) ?? ""
@@ -541,22 +549,28 @@ final class AppModel {
 
     /// Plays waiting for an account other than the one signed in, by owner.
     /// `nil` is for plays with no recorded owner.
-    func heldScrobbleOwners(in records: [ScrobbleRecord]) -> [(owner: String?, count: Int)] {
+    func heldScrobbleOwners(in records: [ScrobbleRecord]) -> [HeldPlays] {
         guard let account = signedInAccount else { return [] }
         let held = records.filter { $0.state != .submitted && !$0.belongs(to: account) }
         return Dictionary(grouping: held) { $0.account?.lowercased() }
-            .map { (owner: $0.value.first?.account, count: $0.value.count) }
+            .map {
+                HeldPlays(
+                    owner: $0.value.first?.account, count: $0.value.count, account: account,
+                    recordIDs: Set($0.value.map(\.id)), generation: store.generation)
+            }
             .sorted { ($0.owner ?? "") < ($1.owner ?? "") }
     }
 
     /// Sends another owner's waiting plays to the signed-in account. Only the person
     /// can decide this, so nothing calls it on its own.
-    func sendHeldScrobbles(from owner: String?) async {
-        guard let account = signedInAccount else { return }
+    /// Only the plays and the account that were shown count as confirmed.
+    func sendHeldScrobbles(_ plays: HeldPlays) async {
         // A play already being sent for its first owner settles before the rest move.
         await queue.whileSuspended {
-            guard LastFMAccount.isSame(account, signedInAccount) else { return }
-            store.reassignScrobbles(from: owner, to: account, now: clock.now)
+            guard let account = signedInAccount, LastFMAccount.isSame(account, plays.account),
+                plays.generation == store.generation
+            else { return }
+            store.reassignScrobbles(from: plays.owner, to: account, only: plays.recordIDs, now: clock.now)
         }
         Task { await queue.process() }
     }
@@ -669,9 +683,15 @@ final class AppModel {
 
     func handle(
         _ events: [PlaybackSessionTracker.Event],
-        finalizedArtworkData: Data?
+        finalizedArtworkData: Data?,
+        observedAt: Date? = nil
     ) async {
         for event in events {
+            switch event {
+            case .started(let session), .updated(let session), .eligible(let session):
+                rememberOwner(of: session, seenAt: observedAt ?? clock.now)
+            case .finalized, .none: break
+            }
             switch event {
             case .started(let session):
                 show(session, force: true)
@@ -727,6 +747,7 @@ final class AppModel {
     private func finalize(_ session: PlaybackSession, artworkData: Data?) {
         let wasApprovedAtEligibility = pendingScrobbleSessionIDs.remove(session.id) != nil
         let heldNote = heldScrobbles.removeValue(forKey: session.id)
+        let owner = sessionOwners.removeValue(forKey: session.id)
         var session = session
         var admitted: QueueAdmission?
         session.scrobbleNote = session.unscrobbledNote
@@ -734,9 +755,11 @@ final class AppModel {
             session.scrobbleNote = note
         } else if session.outcome == .played, !wasApprovedAtEligibility {
             session.scrobbleNote = heldNote ?? .heldWhenItQualified
+        } else if session.outcome == .played, keepsPlaysOnlyInMemory {
+            session.scrobbleNote = .notSaved
         } else if session.outcome == .played {
             // Saved below, together with the play's row in History.
-            let admission = queue.admit(session, for: owner(of: session))
+            let admission = queue.admit(session, for: owner)
             switch admission {
             case .accepted, .warning:
                 // Distinguish a play that entered the scrobble queue from one

@@ -209,15 +209,23 @@ struct RecoverySessionTests {
         try withFolder { folder in
             let mainURL = folder.appendingPathComponent("Aura.store")
             try autoreleasepool { _ = try RecoverySession.openStore(beside: mainURL) }
+            let old = session("Cut off"), current = session("Now")
             func checkpoint(_ seconds: Double) -> SessionCheckpointStore.Contents {
-                .init(tracker: .init(active: nil, observedAt: Date(timeIntervalSince1970: seconds), finished: []), approvedSessionIDs: [])
+                let active = seconds < 2_000 ? old : current
+                return .init(
+                    tracker: .init(active: active, observedAt: Date(timeIntervalSince1970: seconds), finished: []), approvedSessionIDs: [active.id])
             }
             let main = SessionCheckpointStore(storeURL: mainURL)
             main.save(checkpoint(2_000))
             SessionCheckpointStore(storeURL: RecoverySession.storeURL(for: mainURL)).save(checkpoint(1_000))
             let store = try PersistenceStore(storeURL: mainURL, legacyStoreURL: folder.appendingPathComponent("none"))
             try RecoverySession.merge(into: store)
-            #expect(main.load() == checkpoint(2_000))
+            #expect(main.load()?.tracker.active?.id == current.id)
+            // The older song is not lost: it is in History, waiting for its owner.
+            let row = try #require(try store.context.fetch(FetchDescriptor<ActivityRecord>()).first)
+            #expect(row.id == old.id && row.storedOutcome.outcome == .queued)
+            let entry = try #require(try store.context.fetch(FetchDescriptor<ScrobbleRecord>()).first)
+            #expect(entry.activityID == old.id && entry.account == nil)
         }
     }
 
