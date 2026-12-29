@@ -36,9 +36,9 @@ final class FakeDiscord: @unchecked Sendable {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         guard bound == 0, Darwin.listen(listener, 4) == 0 else { throw POSIXError(.EADDRNOTAVAIL) }
-        let listener = listener
+        let listening = listener
         Thread.detachNewThread { [weak self] in
-            while case let client = Darwin.accept(listener, nil, nil), client >= 0 {
+            while case let client = Darwin.accept(listening, nil, nil), client >= 0 {
                 guard let self else {
                     Darwin.close(client)
                     return
