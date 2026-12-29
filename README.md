@@ -1,6 +1,3 @@
-<!-- sparkle-sign-warning:
-IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires updating signatures in appcasts that reference this file! This will involve re-running generate_appcast or sign_update.
--->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/Exports/aura-logo-dark.png" />
   <img src="brand/Exports/aura-logo-light.png" alt="Aura — now playing, everywhere." width="244" />
@@ -8,13 +5,11 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 
 # Aura
 
-> **Aura was previously called PresenceFM.** The app, its identity, and its bundle
-> identifiers were renamed; only the `presence-fm.vercel.app` website address
-> still uses the old name. Existing
-> installs migrate their listening history and saved credentials automatically on
-> first launch — see [CHANGELOG.md](CHANGELOG.md).
+Aura is a Mac menu-bar app that shows what you're playing on Discord and saves it to Last.fm. It works with Apple Music, Spotify, YouTube Music (through YTMDesktop) and TIDAL. It runs on your Mac, starts out private, and needs no Aura account.
 
-Aura is a native macOS menu-bar app that reads current playback from Apple Music, Spotify, YouTube Music through YTMDesktop, or TIDAL, publishes optional Discord Rich Presence, and scrobbles qualified listens to Last.fm. It runs locally, starts private, and requires no Aura account or backend.
+![Three songs play one after another in Aura. The background changes color to match each album cover.](Documentation/aura.gif)
+
+<sub>Recorded with made-up songs and covers.</sub>
 
 <img src="website/assets/screenshots/now-playing.webp" alt="Aura's Now Playing page, colored by the album cover, with playback controls, connection states, listening totals, and recently played covers. The music shown is made up." width="820" />
 
@@ -22,45 +17,13 @@ Aura is a native macOS menu-bar app that reads current playback from Apple Music
 
 - [Download the latest stable release](https://github.com/CoolColby23/Aura/releases/latest)
 - [Browse pre-releases](https://github.com/CoolColby23/Aura/releases) for opt-in beta and RC builds.
-- Visit [presence-fm.vercel.app](https://presence-fm.vercel.app/) for the feature overview.
+- Visit [get-aura.vercel.app](https://get-aura.vercel.app/) for the feature overview.
+
+Aura used to be called PresenceFM. Updating from it keeps your listening history and saved sign-ins.
 
 Releases currently use ad-hoc signing. Follow the first-launch instructions under [Install](#install) after dragging Aura to Applications.
 
-## Demo and OpenAI Build Week quickstart
-
-Aura is entered in **Apps for Your Life**. Judges can exercise the real
-now-playing, scrobble-eligibility, and listening-history pipeline without music
-accounts or credentials:
-
-```sh
-swift test
-swift run Aura --demo
-```
-
-The `--demo` launch skips onboarding for that run and immediately rotates short
-sample tracks through the production playback pipeline. It does not change the
-saved onboarding preference. Demo data is never published to Discord or Last.fm;
-completed demo listens make the history and insights screens testable after about
-a minute, then are removed when Demo Mode ends. Demo playback can also be started
-from the empty Now Playing dashboard or **Settings → Demo Mode**.
-
-See [Documentation/OPENAI-BUILD-WEEK.md](Documentation/OPENAI-BUILD-WEEK.md)
-for the problem statement, architecture, Codex/GPT-5.6 build notes, and judging
-path. The concise recording plan is in
-[Documentation/BUILD-WEEK-DEMO-SCRIPT.md](Documentation/BUILD-WEEK-DEMO-SCRIPT.md).
-The original submission checklist is retained in
-[Documentation/BUILD-WEEK-FINAL-SUBMISSION.md](Documentation/BUILD-WEEK-FINAL-SUBMISSION.md) as project history.
-
-## Road to version 2.0
-
-Version 2.0 renames the app from PresenceFM to Aura and rebuilds its visual identity, with a clearer scrobble-confidence model and stronger queue recovery. GitHub Releases use two channels:
-
-- **Production** — tags like `v2.0.0` publish as Latest and update the Sparkle appcast.
-- **Pre-release** — tags like `v2.0.0-beta.1` or `v2.0.0-rc.1` publish as Pre-release and never replace Latest.
-
-The `VERSION` file is the source of truth for release builds and tags. See [CONTRIBUTING.md](CONTRIBUTING.md) for the release ladder.
-
-### Highlights
+## Highlights
 
 - Apple Music, Spotify, YouTube Music through YTMDesktop, and best-effort TIDAL playback detection.
 - Platform-aware Discord presentation with configurable lines, artwork, progress, badges, buttons, and links.
@@ -130,6 +93,31 @@ Aura includes Discord application ID `1525555974390153346`. Development builds c
 
 Each user supplies their own Last.fm API key and shared secret during onboarding. To avoid repeated macOS Keychain prompts in ad-hoc signed releases, Aura stores those credentials and the resulting session token in `~/Library/Application Support/Aura/credentials.json`, readable only by the current macOS user. They are never bundled into releases.
 
+## Demo and OpenAI Build Week quickstart
+
+Aura is entered in **Apps for Your Life**. Judges can exercise the real
+now-playing, scrobble-eligibility, and listening-history pipeline without music
+accounts or credentials:
+
+```sh
+swift test
+swift run Aura --demo
+```
+
+The `--demo` launch skips onboarding for that run and immediately rotates short
+sample tracks through the production playback pipeline. It does not change the
+saved onboarding preference. Demo data is never published to Discord or Last.fm;
+completed demo listens make the history and insights screens testable after about
+a minute, then are removed when Demo Mode ends. Demo playback can also be started
+from the empty Now Playing dashboard or **Settings → Demo Mode**.
+
+See [Documentation/OPENAI-BUILD-WEEK.md](Documentation/OPENAI-BUILD-WEEK.md)
+for the problem statement, architecture, Codex/GPT-5.6 build notes, and judging
+path. The concise recording plan is in
+[Documentation/BUILD-WEEK-DEMO-SCRIPT.md](Documentation/BUILD-WEEK-DEMO-SCRIPT.md).
+The original submission checklist is retained in
+[Documentation/BUILD-WEEK-FINAL-SUBMISSION.md](Documentation/BUILD-WEEK-FINAL-SUBMISSION.md) as project history.
+
 ## Scrobbling behavior
 
 A track becomes eligible after listening to 50% of its duration or four minutes, whichever comes first. Tracks of 30 seconds or less and tracks with incomplete metadata are not scrobbled. Apple Music Radio songs with usable title and artist metadata use the normal threshold when duration is available, or 30 seconds of directly observed playback when it is unknown. Aura omits radio duration and marks the scrobble as radio-selected. Other unsupported live streams remain visible in Now Playing, Discord presence, and local history but are not sent to Last.fm. Eligible submissions are deduplicated and retained locally for retry when Last.fm is unavailable.
@@ -138,6 +126,15 @@ See [PLAN.md](PLAN.md) for planned work, plus [PRIVACY.md](PRIVACY.md),
 [SECURITY.md](SECURITY.md), [SUPPORT.md](SUPPORT.md), and
 [CONTRIBUTING.md](CONTRIBUTING.md). Release history is maintained in
 [CHANGELOG.md](CHANGELOG.md).
+
+## Releases
+
+GitHub Releases use two channels:
+
+- **Production** — tags like `v2.0.0` publish as Latest and update the Sparkle appcast.
+- **Pre-release** — tags like `v2.0.0-beta.1` or `v2.0.0-rc.1` publish as Pre-release and never replace Latest.
+
+The `VERSION` file is the source of truth for release builds and tags. See [CONTRIBUTING.md](CONTRIBUTING.md) for the release ladder.
 
 ## Open source
 
