@@ -56,8 +56,9 @@ final class ScrobbleQueue {
 
     /// Adds a play without saving it, for a caller that saves its row in History
     /// in the same transaction and then calls `processSoon(after:)`.
-    func admit(_ session: PlaybackSession) -> QueueAdmission {
-        let admission = store.admit(session, now: clock.now, account: account())
+    /// `owner` is the account it was played under, if not the one signed in now.
+    func admit(_ session: PlaybackSession, for owner: String? = nil) -> QueueAdmission {
+        let admission = store.admit(session, now: clock.now, account: owner ?? account())
         report(admission)
         return admission
     }

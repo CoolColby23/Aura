@@ -204,6 +204,51 @@ struct RecoverySessionTests {
             #expect(try store.context.fetchCount(FetchDescriptor<ScrobbleRecord>()) == 1)
         }
     }
+
+    @Test func mergingKeepsANewerSongInProgress() throws {
+        try withFolder { folder in
+            let mainURL = folder.appendingPathComponent("Aura.store")
+            try autoreleasepool { _ = try RecoverySession.openStore(beside: mainURL) }
+            func checkpoint(_ seconds: Double) -> SessionCheckpointStore.Contents {
+                .init(tracker: .init(active: nil, observedAt: Date(timeIntervalSince1970: seconds), finished: []), approvedSessionIDs: [])
+            }
+            let main = SessionCheckpointStore(storeURL: mainURL)
+            main.save(checkpoint(2_000))
+            SessionCheckpointStore(storeURL: RecoverySession.storeURL(for: mainURL)).save(checkpoint(1_000))
+            let store = try PersistenceStore(storeURL: mainURL, legacyStoreURL: folder.appendingPathComponent("none"))
+            try RecoverySession.merge(into: store)
+            #expect(main.load() == checkpoint(2_000))
+        }
+    }
+
+    @Test func recoveryPlaysStayWhenTheSongInProgressCannotBeCopied() throws {
+        try withFolder { folder in
+            let mainURL = folder.appendingPathComponent("Aura.store")
+            try autoreleasepool { _ = try RecoverySession.openStore(beside: mainURL) }
+            let source = SessionCheckpointStore(storeURL: RecoverySession.storeURL(for: mainURL))
+            source.save(.init(tracker: .init(active: nil, observedAt: .now, finished: []), approvedSessionIDs: []))
+            // A folder in its place makes the file impossible to write.
+            let main = SessionCheckpointStore(storeURL: mainURL)
+            try FileManager.default.createDirectory(at: main.url.appendingPathComponent("blocked"), withIntermediateDirectories: true)
+            let store = try PersistenceStore(storeURL: mainURL, legacyStoreURL: folder.appendingPathComponent("none"))
+            #expect(throws: (any Error).self) { try RecoverySession.merge(into: store) }
+            #expect(source.load() != nil)
+        }
+    }
+
+    @Test func restoringInRecoveryModeBacksUpItsPlaysFirst() throws {
+        try withFolder { folder in
+            let mainURL = folder.appendingPathComponent("Aura.store")
+            let preferences = Preferences(defaults: UserDefaults(suiteName: temporarySuite(UUID().uuidString))!)
+            let empty = try BackupService.make(store: PersistenceStore(inMemory: true), preferences: preferences)
+            let standIn = try RecoverySession.openStore(beside: mainURL)
+            standIn.record(session("While away"))
+            try BackupService.restore(empty, store: standIn, preferences: preferences)
+            let backups = BackupService.recoveryBackupDirectory(storeURL: try #require(standIn.storeURL))
+            #expect(backups.path.hasPrefix(folder.path))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: backups.path).count == 1)
+        }
+    }
 }
 
 @MainActor

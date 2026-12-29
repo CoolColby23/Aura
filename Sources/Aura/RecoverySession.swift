@@ -45,8 +45,13 @@ enum RecoverySession {
                 configurations: ModelConfiguration("AuraRecoverySession", schema: schema, url: source))
             return try store.adopt(from: ModelContext(container))
         }
-        // The song in progress was last followed there, so that checkpoint is the newer one.
-        if let checkpoint = SessionCheckpointStore(storeURL: source).load() { SessionCheckpointStore(storeURL: mainURL).save(checkpoint) }
+        // The song in progress was usually last followed there. After an earlier merge
+        // that failed, the real database may have followed a newer one since.
+        if let checkpoint = SessionCheckpointStore(storeURL: source).load() {
+            let main = SessionCheckpointStore(storeURL: mainURL)
+            let isNewer = main.load().map { checkpoint.tracker.observedAt >= $0.tracker.observedAt } ?? true
+            if isNewer { try main.write(checkpoint) }
+        }
         try FileManager.default.removeItem(at: directory(storeURL: mainURL))
         return added
     }
@@ -56,12 +61,16 @@ extension PersistenceStore {
     fileprivate func adopt(from other: ModelContext) throws -> Int {
         let known = Set(try context.fetch(FetchDescriptor<ActivityRecord>()).map(\.id))
         let queued = Set(try context.fetch(FetchDescriptor<ScrobbleRecord>()).map(\.duplicateKey))
+        // Read everything first: a failure halfway must not leave plays without their
+        // queue entries for some later save to write.
+        let plays = try other.fetch(FetchDescriptor<ActivityRecord>())
+        let entries = try other.fetch(FetchDescriptor<ScrobbleRecord>())
         var added = 0
-        for play in try other.fetch(FetchDescriptor<ActivityRecord>()) where !known.contains(play.id) {
+        for play in plays where !known.contains(play.id) {
             context.insert(ActivityRecord(copying: play))
             added += 1
         }
-        for entry in try other.fetch(FetchDescriptor<ScrobbleRecord>()) where entry.state != .submitted {
+        for entry in entries where entry.state != .submitted {
             // A play already in this database has its own queue entry, or was sent.
             if queued.contains(entry.duplicateKey) { continue }
             if let id = entry.activityID, known.contains(id) { continue }

@@ -30,11 +30,12 @@ struct SessionCheckpointStore: Sendable {
         if contents.tracker.active != nil { save(contents) }
     }
 
-    func save(_ contents: Contents) {
+    func save(_ contents: Contents) { try? write(contents) }
+
+    func write(_ contents: Contents) throws {
         var contents = contents
         contents.tracker.active = contents.tracker.active?.withoutArtworkReference
-        guard let data = try? JSONEncoder().encode(contents) else { return }
-        try? data.write(to: url, options: .atomic)
+        try JSONEncoder().encode(contents).write(to: url, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 

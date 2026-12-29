@@ -378,7 +378,9 @@ final class PersistenceStore {
         let stored = row.storedOutcome
         // Last.fm can accept a play just as it is removed from the queue.
         let wasSentAnyway = outcome == .submitted && stored.note == .removed
-        guard wasSentAnyway || [.queued, .submitted, .failed].contains(stored.outcome) else { return }
+        // One that could not be saved can still be removed before it is.
+        let wasRemovedUnsaved = stored.note == .notSaved && note == .removed
+        guard wasSentAnyway || wasRemovedUnsaved || [.queued, .submitted, .failed].contains(stored.outcome) else { return }
         row.outcomeRaw = StoredOutcome(outcome, note: note).raw
     }
 
@@ -679,19 +681,17 @@ final class PersistenceStore {
     /// succeeds includes them.
     @discardableResult
     func save() -> Bool {
+        // These wait once this save works, so History says so in the same transaction
+        // as their queue entries.
+        let admitted = unsavedAdmissions.compactMap(activity(id:)).filter { $0.storedOutcome.note == .notSaved }
+        for row in admitted { row.outcomeRaw = SessionOutcome.queued.rawValue }
         do {
             try write(context)
-            if !unsavedAdmissions.isEmpty {
-                for id in unsavedAdmissions {
-                    guard let row = activity(id: id), row.storedOutcome.note == .notSaved else { continue }
-                    row.outcomeRaw = SessionOutcome.queued.rawValue
-                }
-                try write(context)
-                unsavedAdmissions.removeAll()
-            }
+            unsavedAdmissions.removeAll()
             lastError = nil
             return true
         } catch {
+            for row in admitted { row.outcomeRaw = StoredOutcome(.played, note: .notSaved).raw }
             let wrapped = PersistenceError.save(Redactor.redact(error.localizedDescription))
             lastError = wrapped
             onError?(wrapped)

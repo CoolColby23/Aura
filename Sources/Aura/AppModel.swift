@@ -39,7 +39,14 @@ final class AppModel {
     var commandPalettePresented = false
     var selectedSettingsCategory: SettingsCategory = .general
     var credentialDraft = CredentialDraft()
-    var lastFMUsername = ""
+    var lastFMUsername = "" {
+        didSet {
+            guard !oldValue.isEmpty, !LastFMAccount.isSame(oldValue, lastFMUsername) else { return }
+            earlierAccounts.append((oldValue, clock.now))
+        }
+    }
+    /// Accounts used earlier while Aura has been running, and when each one ended.
+    @ObservationIgnored private var earlierAccounts: [(name: String, until: Date)] = []
     var hasStoredLastFMCredentials = false
     var artworkData: Data?
     var artworkImage: NSImage?
@@ -93,6 +100,8 @@ final class AppModel {
     @ObservationIgnored private let checkpoints: SessionCheckpointStore?
     @ObservationIgnored private var lastCheckpointAt = Date.distantPast
     @ObservationIgnored private var maintenanceTask: Task<Void, Never>?
+    @ObservationIgnored private var discordTask: Task<Void, Never>?
+    @ObservationIgnored private var discordNeedsUpdate = false
     @ObservationIgnored private var started = false
 
     init(
@@ -240,7 +249,7 @@ final class AppModel {
                 await saveCheckpointIfNeeded(force: changedTrack)
                 // Publish the new metadata immediately. Artwork is allowed to arrive in a
                 // second update so a catalog lookup never delays the song transition.
-                await updateDiscord()
+                updateDiscordSoon()
                 if changedTrack, !demoModeEnabled {
                     artworkTask = Task { [weak self = self] in
                         await self?.updateArtwork(for: value.track)
@@ -304,6 +313,8 @@ final class AppModel {
             if demoModeEnabled { store.clearDemoActivity() }
             await saveCheckpointIfNeeded(force: true)
             WidgetSnapshotService.publishStopped(isPrivate: isPrivate, at: clock.now)
+            // An update still on its way must not land after the status is cleared.
+            await discordTask?.value
             await discord.clear(); await monitor.stop()
         }
     }
@@ -461,6 +472,12 @@ final class AppModel {
     /// The account whose plays may be sent, once its name has been loaded.
     private var signedInAccount: String? { lastFMUsername.isEmpty ? nil : lastFMUsername }
 
+    /// Whose play this is: the account in use when it started, even if another one
+    /// signed in before it ended.
+    private func owner(of session: PlaybackSession) -> String? {
+        earlierAccounts.first { session.startedAt < $0.until }?.name ?? signedInAccount
+    }
+
     private func loadLastFMAccount() async {
         lastFMUsername = await credentials.value(for: .lastFMUsername) ?? ""
     }
@@ -534,9 +551,13 @@ final class AppModel {
 
     /// Sends another owner's waiting plays to the signed-in account. Only the person
     /// can decide this, so nothing calls it on its own.
-    func sendHeldScrobbles(from owner: String?) {
+    func sendHeldScrobbles(from owner: String?) async {
         guard let account = signedInAccount else { return }
-        store.reassignScrobbles(from: owner, to: account, now: clock.now)
+        // A play already being sent for its first owner settles before the rest move.
+        await queue.whileSuspended {
+            guard LastFMAccount.isSame(account, signedInAccount) else { return }
+            store.reassignScrobbles(from: owner, to: account, now: clock.now)
+        }
         Task { await queue.process() }
     }
 
@@ -715,7 +736,7 @@ final class AppModel {
             session.scrobbleNote = heldNote ?? .heldWhenItQualified
         } else if session.outcome == .played {
             // Saved below, together with the play's row in History.
-            let admission = queue.admit(session)
+            let admission = queue.admit(session, for: owner(of: session))
             switch admission {
             case .accepted, .warning:
                 // Distinguish a play that entered the scrobble queue from one
@@ -777,6 +798,20 @@ final class AppModel {
         guard let index = recentSessions.firstIndex(where: { $0.duplicateKey == duplicateKey })
         else { return }
         recentSessions[index].outcome = .submitted
+    }
+
+    /// Discord can take a moment to answer. Song changes and artwork do not wait for
+    /// it; readings that arrive meanwhile become one update with the newest state.
+    private func updateDiscordSoon() {
+        discordNeedsUpdate = true
+        guard discordTask == nil else { return }
+        discordTask = Task {
+            while discordNeedsUpdate, started {
+                discordNeedsUpdate = false
+                await updateDiscord()
+            }
+            discordTask = nil
+        }
     }
 
     private func updateDiscord() async {

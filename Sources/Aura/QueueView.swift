@@ -162,7 +162,7 @@ struct QueueView: View {
             titleVisibility: .visible,
             presenting: pendingTransfer
         ) { plays in
-            Button("Send to \(model.lastFMUsername)") { model.sendHeldScrobbles(from: plays.owner) }
+            Button("Send to \(model.lastFMUsername)") { Task { await model.sendHeldScrobbles(from: plays.owner) } }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("They are added to that Last.fm profile. Aura can’t move or remove them afterward.")

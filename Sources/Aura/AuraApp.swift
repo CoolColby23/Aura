@@ -32,7 +32,11 @@ struct AuraApp: App {
             return AppModel(store: store, launchInDemoMode: launchInDemoMode)
         } catch {
             do {
-                let store = try RecoverySession.openStore(beside: PersistenceRecovery.defaultStoreURL())
+                // Without even a folder to use, plays are kept in memory.
+                let store =
+                    if let storeURL = try? PersistenceRecovery.defaultStoreURL() {
+                        try RecoverySession.openStore(beside: storeURL)
+                    } else { try PersistenceStore(inMemory: true) }
                 let fallback = AppModel(store: store, launchInDemoMode: launchInDemoMode)
                 fallback.usingTemporaryStore = true
                 fallback.persistenceIssue =

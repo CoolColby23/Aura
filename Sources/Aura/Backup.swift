@@ -186,10 +186,15 @@ enum BackupService {
 
     static func restore(_ backup: AuraBackup, store: PersistenceStore, preferences: Preferences) throws {
         try validate(backup)
-        // The stand-in store has nothing worth keeping, and saving it would push out a
-        // backup of the real one.
         if !store.isTemporary {
             try writeAutomaticBackup(make(store: store, preferences: preferences))
+        } else if let storeURL = store.storeURL {
+            // Plays from recovery mode get a folder of their own, so they cannot push
+            // out a backup of the real database.
+            let current = try make(store: store, preferences: preferences)
+            if !current.activity.isEmpty || !current.queue.isEmpty {
+                try writeAutomaticBackup(current, in: recoveryBackupDirectory(storeURL: storeURL))
+            }
         }
         let context = store.context
         let oldActivity = try context.fetch(FetchDescriptor<ActivityRecord>())
@@ -207,6 +212,12 @@ enum BackupService {
             context.rollback()
             throw error
         }
+    }
+
+    /// Outside the stand-in's own folder, which is deleted once its plays are merged.
+    static func recoveryBackupDirectory(storeURL: URL) -> URL {
+        storeURL.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Backups/Recovery Mode", isDirectory: true)
     }
 
     static func automaticBackupDirectory() throws -> URL {

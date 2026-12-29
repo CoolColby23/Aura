@@ -71,6 +71,36 @@ struct ScrobbleSafetyTests {
         #expect(row.storedOutcome.outcome == .submitted)
     }
 
+    @Test func aRepairedPlayAndItsQueueEntryAreSavedTogether() throws {
+        var isFull = true
+        var outcomes: [SessionOutcome?] = []
+        let store = try PersistenceStore(
+            inMemory: true,
+            write: { context in
+                if isFull { throw DiskFull() }
+                outcomes += try context.fetch(FetchDescriptor<ActivityRecord>()).map(\.storedOutcome.outcome)
+                try context.save()
+            })
+        let play = session(outcome: .queued)
+        _ = store.admit(play)
+        #expect(!store.record(play))
+        isFull = false
+        #expect(store.save())
+        #expect(outcomes == [.queued])
+    }
+
+    @Test func aPlayRemovedBeforeItCouldBeSavedIsNotCalledWaiting() throws {
+        var isFull = true
+        let store = try PersistenceStore(inMemory: true, write: { if isFull { throw DiskFull() } else { try $0.save() } })
+        let play = session(outcome: .queued)
+        _ = store.admit(play)
+        store.record(play)
+        isFull = false
+        store.removeScrobble(id: try #require(try rows(store).first).id)
+        let row = try #require(try store.context.fetch(FetchDescriptor<ActivityRecord>()).first)
+        #expect(row.storedOutcome == StoredOutcome(.played, note: .removed))
+    }
+
     @Test func onlyTheSignedInAccountsPlaysAreSent() async throws {
         let store = try PersistenceStore(inMemory: true)
         let start = Date.now.addingTimeInterval(-3_600)
@@ -353,8 +383,48 @@ struct AccountChangeTests {
         #expect(await log.bodies.isEmpty)
         let held = model.heldScrobbleOwners(in: try store.context.fetch(FetchDescriptor<ScrobbleRecord>()))
         #expect(held.count == 1 && held.first?.owner == nil && held.first?.count == 1)
-        model.sendHeldScrobbles(from: nil)
+        await model.sendHeldScrobbles(from: nil)
         try await wait("the play") { await log.bodies.count == 1 }
+        await model.finishShutdown()
+    }
+
+    private func rows(_ store: PersistenceStore) throws -> [ScrobbleRecord] {
+        try store.context.fetch(FetchDescriptor<ScrobbleRecord>())
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aPlayStartedBeforeAnAccountSwitchStaysWithTheFirstAccount() async throws {
+        let credentials = try await signedIn()
+        let store = try PersistenceStore(inMemory: true)
+        let model = try model(ScriptedWeb.session { _, _ in (500, [:], Data()) }, credentials: credentials, store: store)
+        model.lastFMUsername = "tester"
+        let before = session("Before", startedAt: .now.addingTimeInterval(-200))
+        model.lastFMUsername = ""
+        model.lastFMUsername = "someone"
+        let after = session("After", startedAt: .now.addingTimeInterval(1))
+        for play in [before, after] { await model.handle([.eligible(play), .finalized(play)], finalizedArtworkData: nil) }
+        let owners = Dictionary(uniqueKeysWithValues: try rows(store).map { ($0.title, $0.account) })
+        #expect(owners == ["Before": "tester", "After": "someone"])
+        await model.finishShutdown()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aPlayBeingSentIsNotHandedToAnotherAccount() async throws {
+        let latch = Latch(), credentials = try await signedIn()
+        let web = ScriptedWeb.session { _, body in
+            if body.contains("track.scrobble") { await latch.wait() }
+            return (200, [:], Data(#"{"scrobbles":{"@attr":{"accepted":"1","ignored":"0"}}}"#.utf8))
+        }
+        let store = try PersistenceStore(inMemory: true)
+        store.enqueue(session("Sending"), account: "tester")
+        let model = try model(web, credentials: credentials, store: store)
+        model.start()
+        try await wait("the request") { await latch.arrivals > 0 }
+        model.lastFMUsername = "someone"
+        let handover = Task { await model.sendHeldScrobbles(from: "tester") }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(try rows(store).first?.account == "tester")
+        await latch.open()
+        await handover.value
+        #expect(try rows(store).allSatisfy { $0.account == "tester" })
         await model.finishShutdown()
     }
 
