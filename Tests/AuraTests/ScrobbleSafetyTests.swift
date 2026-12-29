@@ -400,7 +400,7 @@ struct AccountChangeTests {
         let before = session("Before")
         await model.handle([.started(before)], finalizedArtworkData: nil)
         // Seen before the switch, but only looked at after it.
-        let late = session("Late", startedAt: .now.addingTimeInterval(1)), seen = Date.now
+        let late = session("Late", startedAt: .now.addingTimeInterval(1)), seen = Date.now.addingTimeInterval(-1)
         model.lastFMUsername = ""
         model.lastFMUsername = "someone"
         // A seek can make a new song look as if it started before the switch.

@@ -480,7 +480,7 @@ final class AppModel {
     /// the player's position, which a seek can move.
     private func rememberOwner(of session: PlaybackSession, seenAt date: Date) {
         guard sessionOwners[session.id] == nil else { return }
-        sessionOwners[session.id] = earlierAccounts.first { date < $0.until }?.name ?? signedInAccount
+        sessionOwners[session.id] = earlierAccounts.first { date <= $0.until }?.name ?? signedInAccount
     }
 
     /// No disk to save to. Nothing is sent then, as no record of it would last.
